@@ -232,6 +232,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
                   type="button"
                   onClick={() => onOpenSelfProfileModal(myLinkedPerson.id)}
                   className="rounded bg-slate-700 hover:bg-slate-600 px-2 py-0.5 text-[10px] font-bold text-white shrink-0"
+                  data-testid="header-my-profile-btn"
                 >
                   プロフィール
                 </button>

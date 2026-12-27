@@ -74,7 +74,7 @@ export interface YamlImportValidationResult {
   valid: boolean;
   error?: string;
   warnings: string[];
-  bundle?: Omit<ProjectBundle, 'editorEmails'>;
+  bundle?: Omit<ProjectBundle, 'editorEmails' | 'adminUids'>;
 }
 
 /**

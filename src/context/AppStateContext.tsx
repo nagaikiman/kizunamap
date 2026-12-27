@@ -124,9 +124,11 @@ export interface AppStateContextValue {
   updateProjectMeta: (patch: Partial<Pick<Project, 'name' | 'description' | 'isPublic'>>) => Promise<void>;
   deleteCurrentProject: () => Promise<void>;
 
-  // 編集者許可リスト（管理者のみ）
+  // 管理者メンバー管理（管理者のみ：プロフィールUIDベースおよび後方互換メールベース）
   addEditorEmail: (email: string) => Promise<void>;
   revokeEditorEmail: (email: string) => Promise<void>;
+  addAdminUid: (uid: string) => Promise<void>;
+  removeAdminUid: (uid: string) => Promise<void>;
 
   // タグ管理（ロール・スキル・関係・グループ）
   upsertTag: (
@@ -749,6 +751,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           },
         ],
         editorEmails: [],
+        adminUids: [],
         projectIcons: {},
       };
 
@@ -890,6 +893,101 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
     },
     [commitStoreUpdate, currentProjectId, permissions.isAdmin]
+  );
+
+  // プロフィール（UID）ベースの管理者任命・解除（管理者のみ実行可能）
+  const addAdminUid = useCallback(
+    async (targetUid: string) => {
+      if (!permissions.isAdmin || !actor.uid) {
+        throw new Error('PERMISSION_DENIED: 管理者の任命は管理者のみ可能です。');
+      }
+      const cleanUid = targetUid.trim();
+      if (!cleanUid) {
+        throw new Error('VALIDATION_ERROR: 管理者に任命するメンバーを選択してください。');
+      }
+      await commitStoreUpdate((prev) => {
+        const b = prev.projects[currentProjectId];
+        if (!b) return prev;
+        if (b.project.ownerUid === cleanUid) {
+          return prev;
+        }
+        const currentAdminUids = Array.isArray(b.adminUids) ? b.adminUids : [];
+        const nextAdminUids = currentAdminUids.includes(cleanUid)
+          ? currentAdminUids
+          : [...currentAdminUids, cleanUid];
+        const matchedTestUser = prev.testUsers.find((u) => u.uid === cleanUid);
+        const matchedEmailLower = matchedTestUser?.email.toLowerCase();
+        const now = new Date().toISOString();
+        const nextEditorEmails = b.editorEmails.map((e) => {
+          if (
+            e.uid === cleanUid ||
+            (matchedEmailLower && e.email.toLowerCase() === matchedEmailLower)
+          ) {
+            return { ...e, uid: cleanUid, active: true, updatedAt: now };
+          }
+          return e;
+        });
+        return {
+          ...prev,
+          projects: {
+            ...prev.projects,
+            [currentProjectId]: {
+              ...b,
+              adminUids: nextAdminUids,
+              editorEmails: nextEditorEmails,
+            },
+          },
+        };
+      });
+    },
+    [actor.uid, commitStoreUpdate, currentProjectId, permissions.isAdmin]
+  );
+
+  const removeAdminUid = useCallback(
+    async (targetUid: string) => {
+      if (!permissions.isAdmin || !actor.uid) {
+        throw new Error('PERMISSION_DENIED: 管理者の解除は管理者のみ可能です。');
+      }
+      const cleanUid = targetUid.trim();
+      if (!cleanUid) return;
+      if (currentBundle && cleanUid === currentBundle.project.ownerUid) {
+        throw new Error('PERMISSION_DENIED: プロジェクトオーナーの管理者権限は解除できません。');
+      }
+      if (cleanUid === actor.uid) {
+        throw new Error('PERMISSION_DENIED: 操作中の自分自身の管理者権限は解除できません。');
+      }
+      await commitStoreUpdate((prev) => {
+        const b = prev.projects[currentProjectId];
+        if (!b) return prev;
+        if (b.project.ownerUid === cleanUid) return prev;
+        const currentAdminUids = Array.isArray(b.adminUids) ? b.adminUids : [];
+        const nextAdminUids = currentAdminUids.filter((id) => id !== cleanUid);
+        const matchedTestUser = prev.testUsers.find((u) => u.uid === cleanUid);
+        const matchedEmailLower = matchedTestUser?.email.toLowerCase();
+        const now = new Date().toISOString();
+        const nextEditorEmails = b.editorEmails.map((e) => {
+          if (
+            e.uid === cleanUid ||
+            (matchedEmailLower && e.email.toLowerCase() === matchedEmailLower)
+          ) {
+            return { ...e, active: false, updatedAt: now };
+          }
+          return e;
+        });
+        return {
+          ...prev,
+          projects: {
+            ...prev.projects,
+            [currentProjectId]: {
+              ...b,
+              adminUids: nextAdminUids,
+              editorEmails: nextEditorEmails,
+            },
+          },
+        };
+      });
+    },
+    [actor.uid, commitStoreUpdate, currentBundle, currentProjectId, permissions.isAdmin]
   );
 
   // タグ管理
@@ -2333,6 +2431,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               relationships: imported.relationships,
               diagrams: imported.diagrams,
               editorEmails: existing.editorEmails,
+              adminUids: existing.adminUids ?? [],
               projectIcons: imported.projectIcons,
             },
           },
@@ -2399,6 +2498,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     deleteCurrentProject,
     addEditorEmail,
     revokeEditorEmail,
+    addAdminUid,
+    removeAdminUid,
     upsertTag,
     reorderTags,
     deleteTag,

@@ -220,9 +220,14 @@ describe('KizunaMap ドメインロジック・権限・セキュリティ単体
     // 対象本人による承認は許可
     expect(() => assertCanApproveInvitation(rightActor, invitation, personIto)).not.toThrow();
 
-    // ひも付け解除は本人またはプロジェクト管理者のみ可能
+    // ひも付け解除は本人またはプロジェクト管理者のみ可能（一般の第三者は拒否）
+    const nonAdminThirdParty = {
+      uid: DEMO_SELF_PUBLIC_UID,
+      email: 'suzuki.dev@example.com',
+      emailVerified: true,
+    };
     const linkedPerson = { ...personIto, linkedUid: DEMO_INVITED_UID };
-    expect(() => assertCanUnlinkAccount(wrongActor, linkedPerson, bundle)).toThrow(
+    expect(() => assertCanUnlinkAccount(nonAdminThirdParty, linkedPerson, bundle)).toThrow(
       /PERMISSION_DENIED/
     );
     expect(() => assertCanUnlinkAccount(rightActor, linkedPerson, bundle)).not.toThrow();
@@ -341,17 +346,77 @@ describe('KizunaMap ドメインロジック・権限・セキュリティ単体
     const approveBtn = await screen.findByTestId('approve-invitation-inv_ito_01');
     fireEvent.click(approveBtn);
 
-    // 承認後、上部に「本人プロフィール (伊藤 健太)」ボタンが出現すること
+    // 承認後、上部に「プロフィール」ボタンが出現すること
     const myProfileBtn = await screen.findByTestId('header-my-profile-btn');
     expect(myProfileBtn).toBeInTheDocument();
 
-    // 管理者に戻して通信障害テストをONにし、変更時に「未保存（保存失敗）」が表示されることを確認
+    // 管理者に戻して人物追加モーダルが開けることを確認
     fireEvent.change(switcher, { target: { value: DEMO_ADMIN_UID } });
-    const netFailBtn = screen.getByTestId('toggle-network-failure-btn');
-    fireEvent.click(netFailBtn);
-
-    // 通信障害中にタブ切り替え等を行うか手動保存を試みると未保存状態になること
     const addPersonBtn = screen.getByTestId('add-person-btn');
     fireEvent.click(addPersonBtn);
+  });
+
+  it('11. プロフィール名リストから管理者を任命・解除でき、任命された管理者も他メンバーを任命・解除できること', async () => {
+    // 単体判定: adminUids に追加されたUIDは管理者権限を持ち、除外されると一般に戻る
+    const projects = createInitialDemoProjects();
+    const baseBundle = projects[DEMO_PROJECT_ID];
+    const suzukiActor = {
+      uid: DEMO_SELF_PUBLIC_UID,
+      email: 'suzuki.dev@example.com',
+      emailVerified: true,
+    };
+    expect(evaluateProjectAccess(suzukiActor, baseBundle).isAdmin).toBe(false);
+
+    const promotedBundle = {
+      ...baseBundle,
+      adminUids: [DEMO_SELF_PUBLIC_UID],
+    };
+    expect(evaluateProjectAccess(suzukiActor, promotedBundle).isAdmin).toBe(true);
+    expect(evaluateProjectAccess(suzukiActor, promotedBundle).isEditor).toBe(true);
+
+    // UI結合テスト: オーナーがリストから鈴木一郎を管理者に任命 → 鈴木一郎が他のメンバーを任命・解除
+    render(<App />);
+
+    // ヘッダーの権限バッジからプロジェクト管理モーダルを開く
+    fireEvent.click(screen.getByTestId('current-permission-badge'));
+    fireEvent.click(screen.getByText('2. 管理者メンバー管理'));
+
+    // 候補ドロップダウンから鈴木一郎を選択して任命
+    const select = screen.getByTestId('admin-candidate-select') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: DEMO_SELF_PUBLIC_UID } });
+    fireEvent.click(screen.getByTestId('appoint-admin-btn'));
+
+    // 現在の管理者一覧に鈴木一郎の解除ボタンが出現すること
+    expect(await screen.findByTestId(`revoke-admin-btn-${DEMO_SELF_PUBLIC_UID}`)).toBeInTheDocument();
+
+    // モーダルを閉じて、任命された鈴木一郎へアカウント切替
+    fireEvent.click(screen.getByTestId('admin-modal-close-btn'));
+    const switcher = screen.getByTestId('test-user-switcher') as HTMLSelectElement;
+    fireEvent.change(switcher, { target: { value: DEMO_SELF_PUBLIC_UID } });
+
+    // 鈴木一郎にも「権限: 管理者」バッジが表示され、管理画面を開けること
+    const suzukiBadge = await screen.findByTestId('current-permission-badge');
+    fireEvent.click(suzukiBadge);
+    fireEvent.click(screen.getByText('2. 管理者メンバー管理'));
+
+    // 鈴木一郎が高橋美咲を管理者に任命できること
+    const selectBySuzuki = screen.getByTestId('admin-candidate-select') as HTMLSelectElement;
+    fireEvent.change(selectBySuzuki, { target: { value: DEMO_SELF_PRIVATE_UID } });
+    fireEvent.click(screen.getByTestId('appoint-admin-btn'));
+
+    const revokeTakahashiBtn = await screen.findByTestId(
+      `revoke-admin-btn-${DEMO_SELF_PRIVATE_UID}`
+    );
+    expect(revokeTakahashiBtn).toBeInTheDocument();
+
+    // 鈴木一郎自身およびオーナーの解除ボタンは存在しないこと
+    expect(screen.queryByTestId(`revoke-admin-btn-${DEMO_SELF_PUBLIC_UID}`)).toBeNull();
+    expect(screen.queryByTestId(`revoke-admin-btn-${DEMO_ADMIN_UID}`)).toBeNull();
+
+    // 鈴木一郎が高橋美咲の管理者権限を解除できること
+    fireEvent.click(revokeTakahashiBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId(`revoke-admin-btn-${DEMO_SELF_PRIVATE_UID}`)).toBeNull();
+    });
   });
 });

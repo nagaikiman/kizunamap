@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,12 +12,14 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  UserMinus,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext';
-import type { TestSandboxUser } from '../../types/domain';
+import type { EditorEmailRecord, TestSandboxUser } from '../../types/domain';
+import { canReadUserProfile } from '../../utils/securityGuards';
 
 interface AdminSettingsModalProps {
   initialTab?: 'project' | 'members' | 'yaml' | 'testUsers';
@@ -32,11 +34,13 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     currentBundle,
     permissions,
     actor,
+    userProfiles,
     updateProjectMeta,
     createProject,
     deleteCurrentProject,
-    addEditorEmail,
     revokeEditorEmail,
+    addAdminUid,
+    removeAdminUid,
     exportCurrentProjectYaml,
     importCurrentProjectYaml,
     testUsers,
@@ -59,8 +63,8 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   const [newProjDesc, setNewProjDesc] = useState('');
   const [newProjPublic, setNewProjPublic] = useState(true);
 
-  // 編集者メール追加
-  const [editorEmailInput, setEditorEmailInput] = useState('');
+  // 管理者任命（プロフィールリスト選択）
+  const [selectedAdminCandidateUid, setSelectedAdminCandidateUid] = useState('');
 
   // YAML バックアップ
   const yamlFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -75,6 +79,148 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     null
   );
   const [confirmDeleteProj, setConfirmDeleteProj] = useState(false);
+
+  // プロフィール名リストによる管理者候補・現在の管理者一覧の構築
+  const adminMemberDirectory = useMemo(() => {
+    if (!currentBundle) {
+      return {
+        currentAdmins: [] as Array<{
+          uid: string;
+          displayName: string;
+          subLabel: string | null;
+          isOwner: boolean;
+          isSelf: boolean;
+        }>,
+        candidates: [] as Array<{
+          uid: string;
+          displayName: string;
+          optionLabel: string;
+          inProject: boolean;
+        }>,
+        legacyUnlinkedEmailAdmins: [] as EditorEmailRecord[],
+      };
+    }
+
+    const ownerUid = currentBundle.project.ownerUid;
+    const explicitAdminUids = new Set<string>(currentBundle.adminUids ?? []);
+    const activeEmailAdminUids = new Set<string>();
+    const legacyUnlinkedEmailAdmins: typeof currentBundle.editorEmails = [];
+
+    for (const rec of currentBundle.editorEmails) {
+      if (!rec.active) continue;
+      let resolvedUid = rec.uid ?? null;
+      if (!resolvedUid) {
+        const matchedTest = testUsers.find(
+          (u) => u.email.toLowerCase() === rec.email.toLowerCase()
+        );
+        if (matchedTest) resolvedUid = matchedTest.uid;
+      }
+      if (resolvedUid) {
+        activeEmailAdminUids.add(resolvedUid);
+      } else {
+        legacyUnlinkedEmailAdmins.push(rec);
+      }
+    }
+
+    const isUidAdmin = (uid: string) =>
+      uid === ownerUid || explicitAdminUids.has(uid) || activeEmailAdminUids.has(uid);
+
+    // 収集対象UID（オーナー、既存管理者、プロジェクト内アカウント連携済み人物、公開プロフィール保持者）
+    const uidSet = new Set<string>();
+    if (ownerUid) uidSet.add(ownerUid);
+    for (const uid of explicitAdminUids) uidSet.add(uid);
+    for (const uid of activeEmailAdminUids) uidSet.add(uid);
+    for (const p of currentBundle.people) {
+      if (p.linkedUid) uidSet.add(p.linkedUid);
+    }
+    for (const [uid, prof] of Object.entries(userProfiles)) {
+      if (canReadUserProfile(actor, prof)) {
+        uidSet.add(uid);
+      }
+    }
+
+    const resolveMemberNames = (uid: string) => {
+      const person = currentBundle.people.find((p) => p.linkedUid === uid) ?? null;
+      const profile = userProfiles[uid];
+      const readableProfile = profile && canReadUserProfile(actor, profile) ? profile : null;
+
+      if (readableProfile) {
+        const subLabel =
+          person && person.displayName !== readableProfile.displayName
+            ? `図上の表示名: ${person.displayName}`
+            : null;
+        const optionLabel =
+          person && person.displayName !== readableProfile.displayName
+            ? `${readableProfile.displayName}（図上: ${person.displayName}）`
+            : readableProfile.displayName;
+        return {
+          displayName: readableProfile.displayName,
+          subLabel,
+          optionLabel,
+          inProject: Boolean(person),
+        };
+      }
+      if (person) {
+        return {
+          displayName: person.displayName,
+          subLabel: '非公開プロフィール',
+          optionLabel: person.displayName,
+          inProject: true,
+        };
+      }
+      return {
+        displayName: uid === ownerUid ? 'プロジェクトオーナー' : '登録済み管理者',
+        subLabel: null,
+        optionLabel: uid === ownerUid ? 'プロジェクトオーナー' : '登録済み管理者',
+        inProject: false,
+      };
+    };
+
+    const currentAdmins: Array<{
+      uid: string;
+      displayName: string;
+      subLabel: string | null;
+      isOwner: boolean;
+      isSelf: boolean;
+    }> = [];
+    const candidates: Array<{
+      uid: string;
+      displayName: string;
+      optionLabel: string;
+      inProject: boolean;
+    }> = [];
+
+    for (const uid of uidSet) {
+      const info = resolveMemberNames(uid);
+      if (isUidAdmin(uid)) {
+        currentAdmins.push({
+          uid,
+          displayName: info.displayName,
+          subLabel: info.subLabel,
+          isOwner: uid === ownerUid,
+          isSelf: Boolean(actor.uid && actor.uid === uid),
+        });
+      } else {
+        candidates.push({
+          uid,
+          displayName: info.displayName,
+          optionLabel: info.optionLabel,
+          inProject: info.inProject,
+        });
+      }
+    }
+
+    currentAdmins.sort((a, b) => {
+      if (a.isOwner !== b.isOwner) return a.isOwner ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName, 'ja');
+    });
+    candidates.sort((a, b) => {
+      if (a.inProject !== b.inProject) return a.inProject ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName, 'ja');
+    });
+
+    return { currentAdmins, candidates, legacyUnlinkedEmailAdmins };
+  }, [actor, currentBundle, testUsers, userProfiles]);
 
   if (!currentBundle) return null;
 
@@ -106,13 +252,36 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
     }
   };
 
-  const handleAddEditor = async (e: React.FormEvent) => {
+  const handleAppointAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+    if (!selectedAdminCandidateUid) {
+      setFeedback({ type: 'error', text: '管理者に任命するメンバーをリストから選択してください。' });
+      return;
+    }
+    const targetCandidate = adminMemberDirectory.candidates.find(
+      (c) => c.uid === selectedAdminCandidateUid
+    );
     try {
-      await addEditorEmail(editorEmailInput);
-      setEditorEmailInput('');
-      setFeedback({ type: 'success', text: '編集者メールアドレスを許可リストに追加しました。' });
+      await addAdminUid(selectedAdminCandidateUid);
+      setSelectedAdminCandidateUid('');
+      setFeedback({
+        type: 'success',
+        text: `「${targetCandidate?.displayName || '選択したメンバー'}」をプロジェクト管理者に任命しました。`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const handleRevokeAdmin = async (targetUid: string, displayName: string) => {
+    setFeedback(null);
+    try {
+      await removeAdminUid(targetUid);
+      setFeedback({
+        type: 'success',
+        text: `「${displayName}」のプロジェクト管理者権限を解除しました。`,
+      });
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : String(err) });
     }
@@ -224,6 +393,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            data-testid="admin-modal-close-btn"
             className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
           >
             <X size={20} />
@@ -511,77 +681,106 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                 </p>
                 <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-500">
                   <li>図の中のグループ役割（「管理者」「責任者」など）を設定しても、このアプリの管理者権限は付与されません。</li>
-                  <li>ここで許可された確認済みGoogleメールアドレスのユーザーが、管理者としてすべての編集・管理操作を行えます。</li>
+                  <li>Googleアカウント連携済みのメンバーをリスト（プロフィール名）から選択して、プロジェクト管理者の任命・解除を行えます。</li>
+                  <li>任命された管理者も、他のメンバーを管理者に任命・解除できます（オーナーおよび操作中の自分自身は解除不可）。</li>
                 </ul>
               </div>
 
               {!permissions.isAdmin ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs font-semibold text-amber-800">
-                  管理者リストの一覧閲覧・追加・取り消しは管理者のみ可能です。
+                  管理者リストの一覧閲覧・任命・解除は管理者のみ可能です。
                 </div>
               ) : (
                 <>
-                  <form onSubmit={handleAddEditor} className="flex gap-2">
-                    <input
-                      type="email"
-                      required
-                      placeholder="管理者として追加するGoogleメールアドレス"
-                      value={editorEmailInput}
-                      onChange={(e) => setEditorEmailInput(e.target.value)}
-                      className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2 text-xs"
-                    />
+                  <form onSubmit={handleAppointAdmin} className="flex flex-col sm:flex-row gap-2">
+                    <select
+                      value={selectedAdminCandidateUid}
+                      onChange={(e) => setSelectedAdminCandidateUid(e.target.value)}
+                      disabled={adminMemberDirectory.candidates.length === 0}
+                      data-testid="admin-candidate-select"
+                      className="flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                    >
+                      <option value="">
+                        {adminMemberDirectory.candidates.length === 0
+                          ? '任命可能なアカウント連携済みメンバーがいません'
+                          : '管理者に任命するメンバー（プロフィール名）を選択...'}
+                      </option>
+                      {adminMemberDirectory.candidates.map((cand) => (
+                        <option key={cand.uid} value={cand.uid}>
+                          {cand.optionLabel}
+                          {!cand.inProject ? '（プロジェクト未参加）' : ''}
+                        </option>
+                      ))}
+                    </select>
                     <button
                       type="submit"
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                      disabled={!selectedAdminCandidateUid}
+                      data-testid="appoint-admin-btn"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                     >
-                      <UserPlus size={14} /> 管理者として追加
+                      <UserPlus size={14} /> 管理者に任命
                     </button>
                   </form>
 
                   <div className="space-y-2">
                     <h4 className="text-xs font-bold text-slate-700">
-                      登録済み管理者メールアドレス
+                      現在のプロジェクト管理者（{adminMemberDirectory.currentAdmins.length}名）
                     </h4>
-                    {currentBundle.editorEmails.length === 0 ? (
-                      <p className="text-xs text-slate-400">追加登録されている管理者はいません。</p>
+                    {adminMemberDirectory.currentAdmins.length === 0 ? (
+                      <p className="text-xs text-slate-400">登録されている管理者はいません。</p>
                     ) : (
                       <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
-                        {currentBundle.editorEmails.map((rec) => (
+                        {adminMemberDirectory.currentAdmins.map((member) => (
                           <div
-                            key={rec.email}
-                            className="flex items-center justify-between px-4 py-3 text-xs"
+                            key={member.uid}
+                            className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
                           >
-                            <div className="flex items-center gap-2.5">
-                              <span className="font-mono font-bold text-slate-800">
-                                {rec.email}
-                              </span>
-                              {rec.active ? (
-                                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                                  管理者権限あり
+                            <div className="min-w-0">
+                              <div className="flex items-center flex-wrap gap-2">
+                                <span className="font-bold text-slate-800 truncate">
+                                  {member.displayName}
                                 </span>
-                              ) : (
-                                <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
-                                  取り消し済み
-                                </span>
+                                {member.isOwner ? (
+                                  <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
+                                    オーナー（常時管理者）
+                                  </span>
+                                ) : (
+                                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                    管理者権限あり
+                                  </span>
+                                )}
+                                {member.isSelf && (
+                                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                                    自分
+                                  </span>
+                                )}
+                              </div>
+                              {member.subLabel && (
+                                <p className="text-[11px] text-slate-400 mt-0.5">
+                                  {member.subLabel}
+                                </p>
                               )}
                             </div>
 
-                            <div className="flex items-center gap-2">
-                              {rec.active ? (
-                                <button
-                                  type="button"
-                                  onClick={() => revokeEditorEmail(rec.email)}
-                                  className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100"
-                                >
-                                  権限を取り消す
-                                </button>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {member.isOwner ? (
+                                <span className="text-[11px] font-semibold text-slate-400">
+                                  解除不可
+                                </span>
+                              ) : member.isSelf ? (
+                                <span className="text-[11px] font-semibold text-slate-400">
+                                  操作中（解除不可）
+                                </span>
                               ) : (
                                 <button
                                   type="button"
-                                  onClick={() => addEditorEmail(rec.email)}
-                                  className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+                                  data-testid={`revoke-admin-btn-${member.uid}`}
+                                  onClick={() =>
+                                    handleRevokeAdmin(member.uid, member.displayName)
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100"
                                 >
-                                  再許可する
+                                  <UserMinus size={13} /> 権限を解除
                                 </button>
                               )}
                             </div>
@@ -590,6 +789,52 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {adminMemberDirectory.legacyUnlinkedEmailAdmins.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-slate-200">
+                      <h4 className="text-xs font-bold text-slate-600">
+                        旧メールアドレス登録の管理者（アカウント未連携）
+                      </h4>
+                      <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+                        {adminMemberDirectory.legacyUnlinkedEmailAdmins.map((rec) => (
+                          <div
+                            key={rec.email}
+                            className="flex items-center justify-between px-4 py-2.5 text-xs"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-semibold text-slate-700">
+                                {rec.email}
+                              </span>
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                旧登録
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setFeedback(null);
+                                try {
+                                  await revokeEditorEmail(rec.email);
+                                  setFeedback({
+                                    type: 'success',
+                                    text: '旧メールアドレス登録の管理者権限を解除しました。',
+                                  });
+                                } catch (err) {
+                                  setFeedback({
+                                    type: 'error',
+                                    text: err instanceof Error ? err.message : String(err),
+                                  });
+                                }
+                              }}
+                              className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                            >
+                              権限を解除
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </div>

@@ -272,5 +272,7 @@ export interface ProjectBundle {
   relationships: Relationship[];
   diagrams: Diagram[];
   editorEmails: EditorEmailRecord[];
+  /** プロフィール（UID）から任命されたプロジェクト管理者のUID一覧（オーナーは project.ownerUid で常時管理者） */
+  adminUids?: string[];
   projectIcons: Record<string, ProjectIconDoc>;
 }

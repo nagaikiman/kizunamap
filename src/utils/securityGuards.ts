@@ -21,7 +21,7 @@ export interface AuthActor {
 /**
  * プロジェクトに対するユーザーの権限判定
  * - グループ内の役割（「管理者」「責任者」など）は一切使用しない
- * - オーナーUID または 確認済みメールアドレスの editorEmails ACL（管理者メンバーリスト）で判定
+ * - オーナーUID、UIDベースで任命された adminUids、または確認済みメールアドレスの editorEmails ACL で判定
  * - 編集者と管理者は「管理者」として同一権限に統合
  */
 export function evaluateProjectAccess(
@@ -35,13 +35,20 @@ export function evaluateProjectAccess(
   const isOwner = Boolean(
     actor.isOperator || (actor.uid && bundle.project.ownerUid === actor.uid)
   );
+  const isUidAdmin = Boolean(
+    actor.uid && Array.isArray(bundle.adminUids) && bundle.adminUids.includes(actor.uid)
+  );
   const isAllowedManager = Boolean(
-    actor.uid &&
-      actor.email &&
-      actor.emailVerified &&
-      bundle.editorEmails.some(
-        (record) => record.email.toLowerCase() === actor.email!.toLowerCase() && record.active
-      )
+    isUidAdmin ||
+      (actor.uid &&
+        bundle.editorEmails.some(
+          (record) =>
+            record.active &&
+            ((record.uid && record.uid === actor.uid) ||
+              (actor.email &&
+                actor.emailVerified &&
+                record.email.toLowerCase() === actor.email.toLowerCase()))
+        ))
   );
   const isAdmin = isOwner || isAllowedManager;
   const isEditor = isAdmin;
@@ -61,6 +68,9 @@ export function getPersonPrivilegeRole(
 ): 'admin' | 'editor' | 'general' {
   if (!person.linkedUid) return 'general';
   if (person.linkedUid === bundle.project.ownerUid) return 'admin';
+  if (Array.isArray(bundle.adminUids) && bundle.adminUids.includes(person.linkedUid)) {
+    return 'admin';
+  }
 
   // editorEmails に uid が記録されているか、testUsers 経由で一致する確認済みメールアドレスが active かを判定
   const linkedTestUser = testUsers?.find((u) => u.uid === person.linkedUid);
