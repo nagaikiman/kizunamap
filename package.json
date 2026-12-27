@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:rules": "firebase emulators:exec --only firestore \"vitest run tests/firestore.rules.test.ts\""
+    "test:rules": "firebase emulators:exec --only firestore \"vitest run tests/firestore.rules.test.ts\"",
+    "backup:db": "node scripts/backup-firestore.mjs",
+    "restore:db": "node scripts/restore-firestore.mjs"
   },
   "dependencies": {
     "@xyflow/react": "^12.4.4",
