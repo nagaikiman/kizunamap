@@ -298,7 +298,7 @@ service cloud.firestore {
                     && request.resource.data.groupTags is list
                     && (!('adminUids' in request.resource.data) || request.resource.data.adminUids is list);
 
-      allow delete: if isProjectAdmin(projectId);
+      allow delete: if isProjectOwner(projectId);
 
       // -----------------------------------------------------------------------
       // 4-1. 編集者許可リスト (/projects/{projectId}/editorEmails/{email})
@@ -445,11 +445,10 @@ service cloud.firestore {
                         )
                       );
 
-        allow delete: if isProjectAdmin(projectId)
-                      || (isSignedIn() && resource.data.linkedUid == request.auth.uid)
-                      || (
-                        isProjectEditor(projectId)
-                        && resource.data.linkedUid != getProjectData(projectId).ownerUid
+        allow delete: if resource.data.linkedUid != getProjectData(projectId).ownerUid
+                      && (
+                        isProjectAdmin(projectId)
+                        || (isSignedIn() && resource.data.linkedUid == request.auth.uid)
                       );
       }
 

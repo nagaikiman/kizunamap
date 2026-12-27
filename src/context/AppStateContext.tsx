@@ -787,7 +787,10 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const deleteCurrentProject = useCallback(async () => {
     if (!currentBundle) return;
-    if (!permissions.isAdmin) {
+    const isOwner = Boolean(
+      actor.isOperator || (actor.uid && currentBundle.project.ownerUid === actor.uid)
+    );
+    if (!isOwner) {
       throw new Error('PERMISSION_DENIED: プロジェクトの削除はオーナー管理者のみ可能です。');
     }
     const targetId = currentProjectId;

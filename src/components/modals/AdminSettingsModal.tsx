@@ -636,36 +636,37 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                     <RotateCcw size={14} /> 初期デモデータに戻す
                   </button>
 
-                  {!confirmDeleteProj ? (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteProj(true)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
-                    >
-                      <Trash2 size={14} /> このプロジェクトを削除
-                    </button>
-                  ) : (
-                    <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
-                      <span className="text-xs font-bold text-rose-800">本当に削除しますか？</span>
+                  {(actor.isOperator || (actor.uid && currentBundle.project.ownerUid === actor.uid)) &&
+                    (!confirmDeleteProj ? (
                       <button
                         type="button"
-                        onClick={async () => {
-                          await deleteCurrentProject();
-                          onClose();
-                        }}
-                        className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-bold text-white hover:bg-rose-700"
+                        onClick={() => setConfirmDeleteProj(true)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
                       >
-                        削除実行
+                        <Trash2 size={14} /> このプロジェクトを削除
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteProj(false)}
-                        className="rounded-lg bg-white border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-600"
-                      >
-                        キャンセル
-                      </button>
-                    </div>
-                  )}
+                    ) : (
+                      <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
+                        <span className="text-xs font-bold text-rose-800">本当に削除しますか？</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteCurrentProject();
+                            onClose();
+                          }}
+                          className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-bold text-white hover:bg-rose-700"
+                        >
+                          削除実行
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteProj(false)}
+                          className="rounded-lg bg-white border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-600"
+                        >
+                          キャンセル
+                        </button>
+                      </div>
+                    ))}
                 </div>
               )}
             </div>

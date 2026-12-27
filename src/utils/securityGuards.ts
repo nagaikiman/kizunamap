@@ -123,6 +123,10 @@ export function canDeletePersonCard(
   testUsers?: TestSandboxUser[]
 ): boolean {
   if (!actor.uid) return false;
+  // プロジェクトオーナーの人物カードは誰からも削除不可（誤削除・他管理者からの削除を完全防止）
+  if (person.linkedUid && person.linkedUid === bundle.project.ownerUid) {
+    return false;
+  }
   const { isAdmin, isEditor } = evaluateProjectAccess(actor, bundle);
 
   if (isAdmin) {

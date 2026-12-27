@@ -550,6 +550,10 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
                   ? '自分の人物カードを削除（退会）'
                   : '人物を削除'}
               </button>
+            ) : existing && existing.linkedUid === currentBundle.project.ownerUid ? (
+              <span className="text-[11px] font-semibold text-slate-400">
+                ※プロジェクトオーナーの人物カードは削除できません
+              </span>
             ) : existing &&
               permissions.isEditor &&
               !permissions.isAdmin &&

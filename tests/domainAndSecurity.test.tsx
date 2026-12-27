@@ -32,6 +32,7 @@ import {
   assertCanUnlinkAccount,
   assertCanUpdateProfileIcon,
   assertCanUpdateUserProfile,
+  canDeletePersonCard,
   canReadUserProfile,
   evaluateProjectAccess,
   resolvePersonView,
@@ -373,6 +374,13 @@ describe('KizunaMap ドメインロジック・権限・セキュリティ単体
     };
     expect(evaluateProjectAccess(suzukiActor, promotedBundle).isAdmin).toBe(true);
     expect(evaluateProjectAccess(suzukiActor, promotedBundle).isEditor).toBe(true);
+
+    // オーナーの人物カードは、任命された別の管理者からも削除できないこと
+    const ownerPerson = promotedBundle.people.find((p) => p.linkedUid === DEMO_ADMIN_UID)!;
+    expect(canDeletePersonCard(suzukiActor, ownerPerson, promotedBundle)).toBe(false);
+    // 一方、一般メンバーの人物カードは管理者から削除可能
+    const generalPerson = promotedBundle.people.find((p) => p.linkedUid === DEMO_SELF_PRIVATE_UID)!;
+    expect(canDeletePersonCard(suzukiActor, generalPerson, promotedBundle)).toBe(true);
 
     // UI結合テスト: オーナーがリストから鈴木一郎を管理者に任命 → 鈴木一郎が他のメンバーを任命・解除
     render(<App />);
