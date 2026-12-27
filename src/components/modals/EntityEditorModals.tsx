@@ -539,41 +539,17 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
           {/* フッターボタン */}
           <div className="flex items-center justify-between border-t border-slate-200 pt-4">
             {existing && canDeletePersonCard(actor, existing, currentBundle, testUsers) ? (
-              !confirmDelete ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
-                >
-                  <Trash2 size={14} />{' '}
-                  {existing.linkedUid === actor.uid && !permissions.isEditor
-                    ? '自分の人物カードを削除（退会）'
-                    : '人物を削除'}
-                </button>
-              ) : (
-                <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
-                  <span className="text-xs font-bold text-rose-800">
-                    所属・関係線も解除されます（本人プロフィールは削除されません）。削除しますか？
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await deletePersonWithCascade(existing.id);
-                      onClose();
-                    }}
-                    className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-bold text-white"
-                  >
-                    削除実行
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="rounded-lg bg-white border border-slate-300 px-2 py-1 text-xs"
-                  >
-                    戻る
-                  </button>
-                </div>
-              )
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                data-testid="open-delete-person-confirm-btn"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+              >
+                <Trash2 size={14} />{' '}
+                {existing.linkedUid === actor.uid && !permissions.isEditor
+                  ? '自分の人物カードを削除（退会）'
+                  : '人物を削除'}
+              </button>
             ) : existing &&
               permissions.isEditor &&
               !permissions.isAdmin &&
@@ -603,6 +579,78 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
           </div>
         </form>
       </div>
+
+      {confirmDelete && existing && (
+        <div
+          className="fixed inset-0 z-60 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={() => setConfirmDelete(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-person-confirm-title"
+          >
+            <div className="px-5 py-3.5 bg-rose-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle size={18} className="shrink-0" />
+                <h3 id="delete-person-confirm-title" className="text-sm font-extrabold">
+                  人物の削除確認
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(false)}
+                className="rounded-lg p-1 text-rose-100 hover:bg-rose-700 hover:text-white"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <p className="text-sm font-bold text-slate-800">
+                対象メンバー：「<span className="text-rose-700">{existing.displayName}</span>」
+              </p>
+
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 flex items-start gap-2.5 text-xs text-rose-900 leading-relaxed">
+                <AlertTriangle size={18} className="shrink-0 mt-0.5 text-rose-600" />
+                <div className="space-y-1.5">
+                  <p className="font-semibold">
+                    ユーザーに関するすべての情報（所属・ロール・関係線など）は削除されます。
+                  </p>
+                  <p className="text-sm font-extrabold text-rose-700">
+                    本当に消しますか？
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  data-testid="cancel-delete-person-btn"
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-delete-person-btn"
+                  onClick={async () => {
+                    await deletePersonWithCascade(existing.id);
+                    setConfirmDelete(false);
+                    onClose();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700"
+                >
+                  <Trash2 size={14} /> 削除する
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showIconCropper && (
         <IconCropperModal

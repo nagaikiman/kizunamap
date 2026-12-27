@@ -22,7 +22,6 @@ import { useAppState } from '../../context/AppStateContext';
 import { calculateGroupMemberCounts } from '../../utils/groupRules';
 import {
   canCreateSelfPerson,
-  canDeletePersonCard,
   canEditPersonCard,
   canManageRelationship,
   getPersonPrivilegeRole,
@@ -69,7 +68,6 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
     testUsers,
     userProfiles,
     profileIcons,
-    deletePersonWithCascade,
     deleteRelationship,
     upsertTag,
     reorderTags,
@@ -353,12 +351,6 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                     const privRole = getPersonPrivilegeRole(person, currentBundle, testUsers);
                     const isSelfCard = Boolean(actor.uid && person.linkedUid === actor.uid);
                     const canEditThisPerson = canEditPersonCard(actor, person, currentBundle);
-                    const canDeleteThisPerson = canDeletePersonCard(
-                      actor,
-                      person,
-                      currentBundle,
-                      testUsers
-                    );
 
                     return (
                       <div
@@ -467,23 +459,6 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                                 }
                               >
                                 <Pencil size={13} />
-                              </button>
-                            )}
-                            {canDeleteThisPerson && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  deletePersonWithCascade(person.id);
-                                }}
-                                className="rounded-lg border border-slate-200 bg-white p-1.5 text-rose-500 hover:bg-rose-50"
-                                title={
-                                  isSelfCard && !permissions.isEditor
-                                    ? '自分の人物カードを削除（退会）'
-                                    : '人物を削除'
-                                }
-                              >
-                                <Trash2 size={13} />
                               </button>
                             )}
                           </div>
