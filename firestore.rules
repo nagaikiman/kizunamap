@@ -43,21 +43,36 @@ service cloud.firestore {
       return projectExists(projectId) && getProjectData(projectId).isPublic == true;
     }
 
-    // プロジェクト管理者（オーナー管理者1名・移譲不可）
-    function isProjectAdmin(projectId) {
+    // プロジェクトオーナーまたは運営アカウント
+    function isProjectOwner(projectId) {
       return isSignedIn()
         && projectExists(projectId)
-        && getProjectData(projectId).ownerUid == request.auth.uid;
+        && (
+          getProjectData(projectId).ownerUid == request.auth.uid
+          || isOperator()
+        );
     }
 
-    // プロジェクト編集者（確認済みメールアドレスがプロジェクトの editor ACL サブコレクションに存在し、active == true）
-    function isProjectEditor(projectId) {
-      return isProjectAdmin(projectId)
+    // プロジェクト管理者（オーナー / 運営 / adminUidsで任命された管理者 / 確認済みeditorEmails）
+    function isProjectAdmin(projectId) {
+      return isProjectOwner(projectId)
+        || (
+          isSignedIn()
+          && projectExists(projectId)
+          && ('adminUids' in getProjectData(projectId))
+          && getProjectData(projectId).adminUids is list
+          && request.auth.uid in getProjectData(projectId).adminUids
+        )
         || (
           hasVerifiedEmail()
           && exists(/databases/$(database)/documents/projects/$(projectId)/editorEmails/$(currentEmail()))
           && get(/databases/$(database)/documents/projects/$(projectId)/editorEmails/$(currentEmail())).data.active == true
         );
+    }
+
+    // プロジェクト編集者（現在は管理者権限に統合）
+    function isProjectEditor(projectId) {
+      return isProjectAdmin(projectId);
     }
 
     // プロジェクト閲覧権限（公開プロジェクトは誰でも、非公開は管理者・許可編集者のみ）
@@ -111,14 +126,11 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 1-B. プロジェクト統合ワークスペーススナップショット (/appWorkspace/{docId})
-    // Spark無料枠の読み書き回数を最小化するためのプロジェクトバンドル保存先
-    // - 読み取り：公開設定時は誰でも可、非公開時はログインユーザーのみ可
-    // - 書き込み：Googleログイン済みユーザー（管理者・編集者・自分のカードを追加/更新する一般ログインユーザー）のみ可
+    // 1-B. 旧ワークスペーススナップショット (/appWorkspace/{docId})
+    // セキュリティ強化のため廃止・完全封鎖（個別コレクションへ移行済み）
     // =========================================================================
     match /appWorkspace/{docId} {
-      allow read: if true;
-      allow write: if isSignedIn();
+      allow read, write: if false;
     }
 
     // =========================================================================
@@ -214,16 +226,35 @@ service cloud.firestore {
     // - メールアドレスやメンバー一覧は公開プロジェクト文書に絶対に含めない
     // =========================================================================
     match /projects/{projectId} {
-      allow read: if resource.data.isPublic == true
-                  || (
-                    isSignedIn()
-                    && (
-                      resource.data.ownerUid == request.auth.uid
-                      || (
-                        hasVerifiedEmail()
-                        && exists(/databases/$(database)/documents/projects/$(projectId)/editorEmails/$(currentEmail()))
-                        && get(/databases/$(database)/documents/projects/$(projectId)/editorEmails/$(currentEmail())).data.active == true
-                      )
+      // 単一ドキュメント取得：公開プロジェクトはURLを知っていれば誰でも可、非公開は管理者のみ
+      allow get: if resource.data.isPublic == true
+                 || (
+                   isSignedIn()
+                   && (
+                     resource.data.ownerUid == request.auth.uid
+                     || isOperator()
+                     || (
+                       'adminUids' in resource.data
+                       && resource.data.adminUids is list
+                       && request.auth.uid in resource.data.adminUids
+                     )
+                     || (
+                       hasVerifiedEmail()
+                       && exists(/databases/$(database)/documents/projects/$(projectId)/editorEmails/$(currentEmail()))
+                       && get(/databases/$(database)/documents/projects/$(projectId)/editorEmails/$(currentEmail())).data.active == true
+                     )
+                   )
+                 );
+
+      // 一覧取得：プロジェクトIDの総当たりを防止するため、自分がオーナー/管理者/運営のプロジェクトのみ許可
+      allow list: if isSignedIn()
+                  && (
+                    resource.data.ownerUid == request.auth.uid
+                    || isOperator()
+                    || (
+                      'adminUids' in resource.data
+                      && resource.data.adminUids is list
+                      && request.auth.uid in resource.data.adminUids
                     )
                   );
 
@@ -231,7 +262,7 @@ service cloud.firestore {
                     && request.resource.data.keys().hasOnly([
                       'id', 'name', 'description', 'ownerUid', 'isPublic',
                       'roleTags', 'skillTags', 'relationTags', 'groupTags',
-                      'createdAt', 'updatedAt'
+                      'adminUids', 'createdAt', 'updatedAt'
                     ])
                     && request.resource.data.id == projectId
                     && request.resource.data.ownerUid == request.auth.uid
@@ -244,21 +275,17 @@ service cloud.firestore {
                     && request.resource.data.roleTags is list
                     && request.resource.data.skillTags is list
                     && request.resource.data.relationTags is list
-                    && request.resource.data.groupTags is list;
+                    && request.resource.data.groupTags is list
+                    && (!('adminUids' in request.resource.data) || request.resource.data.adminUids is list);
 
-      allow update: if isProjectEditor(projectId)
+      allow update: if isProjectAdmin(projectId)
                     && request.resource.data.keys().hasOnly([
                       'id', 'name', 'description', 'ownerUid', 'isPublic',
                       'roleTags', 'skillTags', 'relationTags', 'groupTags',
-                      'createdAt', 'updatedAt'
+                      'adminUids', 'createdAt', 'updatedAt'
                     ])
                     && request.resource.data.id == resource.data.id
                     && request.resource.data.ownerUid == resource.data.ownerUid
-                    // isPublic の変更は管理者（ownerUid）のみ可能
-                    && (
-                      request.resource.data.isPublic == resource.data.isPublic
-                      || isProjectAdmin(projectId)
-                    )
                     && request.resource.data.name is string
                     && request.resource.data.name.size() >= 1
                     && request.resource.data.name.size() <= 100
@@ -268,7 +295,8 @@ service cloud.firestore {
                     && request.resource.data.roleTags is list
                     && request.resource.data.skillTags is list
                     && request.resource.data.relationTags is list
-                    && request.resource.data.groupTags is list;
+                    && request.resource.data.groupTags is list
+                    && (!('adminUids' in request.resource.data) || request.resource.data.adminUids is list);
 
       allow delete: if isProjectAdmin(projectId);
 

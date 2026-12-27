@@ -86,6 +86,7 @@ export interface Project {
   skillTags: TagItem[];    // スキルタグ
   relationTags: TagItem[]; // 関係タグ
   groupTags: TagItem[];    // グループタグ
+  adminUids?: string[];    // プロフィール（UID）から任命されたプロジェクト管理者UID一覧
   createdAt: string;
   updatedAt: string;
 }

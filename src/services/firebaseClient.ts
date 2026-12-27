@@ -23,6 +23,9 @@ export interface FirebaseEnvConfig {
 
 export function getFirebaseEnvConfig(): FirebaseEnvConfig | null {
   const env = import.meta.env as Record<string, string | undefined>;
+  if (env.MODE === 'test') {
+    return null;
+  }
   const apiKey = (
     env.VITE_FIREBASE_API_KEY ||
     env['\uFEFFVITE_FIREBASE_API_KEY'] ||

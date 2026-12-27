@@ -16,6 +16,7 @@ dist-ssr/
 .env.production.local
 serviceAccountKey.json
 *-firebase-adminsdk-*.json
+backups/
 
 # Firebase cache & emulator logs
 .firebase/

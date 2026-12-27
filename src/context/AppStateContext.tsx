@@ -1,16 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  onSnapshot,
-  query,
-  setDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import type {
   AccountInvitation,
@@ -57,6 +46,10 @@ import {
 } from '../utils/securityGuards';
 import { generateUnfathomableId } from '../utils/validation';
 import { getFirebaseClients } from '../services/firebaseClient';
+import {
+  loadWorkspaceFromFirestore,
+  syncStoreDiffToFirestore,
+} from '../services/firestoreRepository';
 import { exportProjectBundleToYaml, parseAndValidateYamlBackup } from '../utils/yamlBackup';
 
 const STORAGE_KEY = 'kizunamap_state_v2';
@@ -231,7 +224,20 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const firebaseClients = useMemo(() => getFirebaseClients(), []);
   const isFirebaseConfigured = Boolean(firebaseClients);
 
-  const [store, setStore] = useState<PersistedLocalStore>(() => loadInitialLocalStore());
+  const [store, setStore] = useState<PersistedLocalStore>(() =>
+    isFirebaseConfigured
+      ? {
+          projects: {},
+          userProfiles: {},
+          profileIcons: {},
+          invitations: [],
+          testUsers: [],
+        }
+      : loadInitialLocalStore()
+  );
+  const storeRef = useRef<PersistedLocalStore>(store);
+  storeRef.current = store;
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState<boolean>(!isFirebaseConfigured);
   // Firebase本番接続時は初期状態を必ず「未ログイン（ゲスト閲覧者 = null）」にする（URLを開いた人が勝手に管理者にならないようにする）
   const [activeTestUserUid, setActiveTestUserUid] = useState<string | null>(() =>
     isFirebaseConfigured ? null : DEMO_ADMIN_UID
@@ -322,7 +328,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return activeTestUser.displayName;
   }, [firebaseAuthUser, activeTestUser, activeTestUserUid, store.projects, store.userProfiles, currentProjectId]);
 
-  // Firebase Auth 監視 ＆ systemConfig/operators による管理者（オーナー）判定
+  // Firebase Auth 監視 ＆ systemConfig/operators による運営アカウント判定
   useEffect(() => {
     if (!firebaseClients) return;
     const unsub = onAuthStateChanged(firebaseClients.auth, async (user) => {
@@ -352,101 +358,60 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           console.warn('Failed to check systemConfig/operators:', err);
         }
         setIsFirebaseOperator(isOp);
-
-        // 管理者（operators登録メール本人）がログインした場合、初期プロジェクトの ownerUid と管理者カードを本人の実Google UIDに引き継ぐ
-        if (isOp) {
-          setStore((prev) => {
-            let changed = false;
-            const nextProjects = { ...prev.projects };
-            for (const pid of Object.keys(nextProjects)) {
-              const bundle = nextProjects[pid];
-              if (bundle.project.ownerUid === DEMO_ADMIN_UID) {
-                changed = true;
-                nextProjects[pid] = {
-                  ...bundle,
-                  project: {
-                    ...bundle.project,
-                    ownerUid: user.uid,
-                  },
-                  people: bundle.people.map((p) =>
-                    p.linkedUid === DEMO_ADMIN_UID ? { ...p, linkedUid: user.uid } : p
-                  ),
-                };
-              }
-            }
-            const nextProfiles = { ...prev.userProfiles };
-            if (nextProfiles[DEMO_ADMIN_UID] && !nextProfiles[user.uid]) {
-              changed = true;
-              const adminCard = nextProjects[currentProjectId]?.people.find(
-                (p) => p.linkedUid === user.uid
-              );
-              nextProfiles[user.uid] = {
-                ...nextProfiles[DEMO_ADMIN_UID],
-                ownerUid: user.uid,
-                displayName: adminCard?.displayName || user.displayName || nextProfiles[DEMO_ADMIN_UID].displayName,
-              };
-            }
-            if (!changed) return prev;
-            const nextState: PersistedLocalStore = {
-              ...prev,
-              projects: nextProjects,
-              userProfiles: nextProfiles,
-            };
-            try {
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
-              setDoc(doc(firebaseClients.db, 'appWorkspace', 'main_v2'), {
-                payloadJson: JSON.stringify(nextState),
-                updatedAt: new Date().toISOString(),
-              }).catch(() => {});
-            } catch {
-              // ignore
-            }
-            return nextState;
-          });
-        }
       } else {
         setFirebaseAuthUser(null);
         setIsFirebaseOperator(false);
       }
+      setFirebaseAuthReady(true);
     });
-    return () => unsub();
-  }, [firebaseClients, currentProjectId]);
-
-  // Cloud Firestore からのリアルタイム同期（本番環境で全ユーザーが同じ最新データを共有できるようにする）
-  useEffect(() => {
-    if (!firebaseClients) return;
-    const wsRef = doc(firebaseClients.db, 'appWorkspace', 'main_v2');
-    const unsub = onSnapshot(
-      wsRef,
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as { payloadJson?: string };
-          if (data?.payloadJson) {
-            try {
-              const parsed = JSON.parse(data.payloadJson) as PersistedLocalStore;
-              if (parsed && parsed.projects && parsed.userProfiles) {
-                setStore(parsed);
-                localStorage.setItem(STORAGE_KEY, data.payloadJson);
-              }
-            } catch {
-              // ignore parse error
-            }
-          }
-        }
-      },
-      (err) => {
-        console.warn('Firestore workspace listener warning:', err);
-      }
-    );
     return () => unsub();
   }, [firebaseClients]);
 
-  // 複数ブラウザ・別タブ間のリアルタイム同期（BroadcastChannel & storage イベント）
+  // 個別コレクションからの安全な読み込み（firestore.rules でサーバー側権限検証）
+  const reloadFromFirestore = useCallback(async () => {
+    if (!firebaseClients || !firebaseAuthReady) return;
+    const urlPid =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('project')
+        : null;
+    const requestedPid = urlPid || currentProjectId || null;
+
+    try {
+      const snapshot = await loadWorkspaceFromFirestore(firebaseClients.db, actor, requestedPid);
+      setStore((prev) => {
+        const next: PersistedLocalStore = {
+          projects: snapshot.projects,
+          userProfiles: snapshot.userProfiles,
+          profileIcons: snapshot.profileIcons,
+          invitations: snapshot.invitations,
+          testUsers: prev.testUsers,
+        };
+        storeRef.current = next;
+        return next;
+      });
+      // URL指定がなく現在のプロジェクトが未存在だが閲覧可能なプロジェクトがある場合は自動選択
+      const availableIds = Object.keys(snapshot.projects);
+      if (availableIds.length > 0 && !snapshot.projects[currentProjectId] && !urlPid) {
+        setCurrentProjectId(availableIds[0]);
+      }
+    } catch (err) {
+      console.warn('Firestore load warning:', err);
+    }
+  }, [actor, currentProjectId, firebaseAuthReady, firebaseClients]);
+
   useEffect(() => {
+    if (!firebaseClients || !firebaseAuthReady) return;
+    void reloadFromFirestore();
+  }, [firebaseClients, firebaseAuthReady, reloadFromFirestore]);
+
+  // 複数ブラウザ・別タブ間のリアルタイム同期（ローカルデモモード専用：BroadcastChannel & storage イベント）
+  useEffect(() => {
+    if (firebaseClients) return;
     const handleStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_KEY && e.newValue) {
         try {
           const parsed = JSON.parse(e.newValue) as PersistedLocalStore;
+          storeRef.current = parsed;
           setStore(parsed);
         } catch {
           // ignore
@@ -460,6 +425,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       bc = new BroadcastChannel(SYNC_CHANNEL_NAME);
       bc.onmessage = (event) => {
         if (event.data && event.data.type === 'SYNC_STORE') {
+          storeRef.current = event.data.payload;
           setStore(event.data.payload);
         }
       };
@@ -469,7 +435,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.removeEventListener('storage', handleStorage);
       if (bc) bc.close();
     };
-  }, []);
+  }, [firebaseClients]);
 
   // 画面離脱時のクリーンアップとFirestoreリスナー管理（編集モード時のみリアルタイム監視、公開閲覧時は初期読込＋手動更新）
   const currentBundle = store.projects[currentProjectId] || null;
@@ -519,8 +485,25 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         );
       }
 
-      setStore((prev) => {
-        const next = updater(prev);
+      const prev = storeRef.current;
+      const next = updater(prev);
+      storeRef.current = next;
+      setStore(next);
+
+      if (firebaseClients) {
+        try {
+          await syncStoreDiffToFirestore(firebaseClients.db, prev, next, actor);
+        } catch (err) {
+          console.error('Firestore save failed:', err);
+          setSaveStatus('error');
+          setSaveErrorMessage(
+            err instanceof Error
+              ? `Firestoreへの保存に失敗しました: ${err.message}`
+              : 'Firestoreへの保存に失敗しました。'
+          );
+          throw err;
+        }
+      } else {
         try {
           const serialized = JSON.stringify(next);
           localStorage.setItem(STORAGE_KEY, serialized);
@@ -529,32 +512,23 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             bc.postMessage({ type: 'SYNC_STORE', payload: next });
             bc.close();
           }
-          if (firebaseClients) {
-            setDoc(doc(firebaseClients.db, 'appWorkspace', 'main_v2'), {
-              payloadJson: serialized,
-              updatedAt: new Date().toISOString(),
-            }).catch((err) => {
-              console.warn('Firestore save warning:', err);
-            });
-          }
         } catch (e) {
           console.error('Failed to persist store', e);
         }
-        return next;
-      });
+      }
 
       if (undoOp && !isExecutingUndoRedo.current) {
-        setUndoStack((prev) => [...prev.slice(-29), undoOp]);
+        setUndoStack((prevStack) => [...prevStack.slice(-29), undoOp]);
         setRedoStack([]);
       }
 
       setSaveStatus('saved');
       setLastSavedAt(new Date().toISOString());
     },
-    [simulateNetworkFailure]
+    [actor, firebaseClients, simulateNetworkFailure]
   );
 
-  // 手動更新（公開閲覧モードの基本動作）
+  // 手動更新（公開閲覧モード・最新データ再読込）
   const manualRefreshProject = useCallback(async () => {
     setSaveStatus('saving');
     setSaveErrorMessage(null);
@@ -563,11 +537,16 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setSaveErrorMessage('最新データの取得に失敗しました。');
       return;
     }
-    const latest = loadInitialLocalStore();
-    setStore(latest);
+    if (firebaseClients) {
+      await reloadFromFirestore();
+    } else {
+      const latest = loadInitialLocalStore();
+      storeRef.current = latest;
+      setStore(latest);
+    }
     setSaveStatus('saved');
     setLastSavedAt(new Date().toISOString());
-  }, [simulateNetworkFailure]);
+  }, [firebaseClients, reloadFromFirestore, simulateNetworkFailure]);
 
   // プロジェクト選択・URLパラメータ反映
   const selectProject = useCallback((projectId: string) => {
@@ -933,6 +912,11 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             ...prev.projects,
             [currentProjectId]: {
               ...b,
+              project: {
+                ...b.project,
+                adminUids: nextAdminUids,
+                updatedAt: now,
+              },
               adminUids: nextAdminUids,
               editorEmails: nextEditorEmails,
             },
@@ -980,6 +964,11 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             ...prev.projects,
             [currentProjectId]: {
               ...b,
+              project: {
+                ...b.project,
+                adminUids: nextAdminUids,
+                updatedAt: now,
+              },
               adminUids: nextAdminUids,
               editorEmails: nextEditorEmails,
             },
