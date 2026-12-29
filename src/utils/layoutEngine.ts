@@ -52,8 +52,8 @@ export function computeNestedGroupLayout(
     const sgMemberships = memberships.filter((m) => m.groupId === sg.id);
     if (viewMode === 'mixed') {
       const count = sgMemberships.length;
-      const sgWidth = 240;
-      const sgHeight = Math.max(150, 62 + Math.max(1, count) * 86);
+      const sgWidth = 248;
+      const sgHeight = Math.max(176, 66 + Math.max(1, count) * 116);
       smallGroupBoxes[sg.id] = {
         width: sgWidth,
         height: sgHeight,
@@ -63,7 +63,7 @@ export function computeNestedGroupLayout(
       sgMemberships.forEach((m, idx) => {
         membershipRelativePositions[`mem:${m.id}`] = {
           x: 28,
-          y: 52 + idx * 84,
+          y: 54 + idx * 114,
         };
       });
     } else {
@@ -104,23 +104,23 @@ export function computeNestedGroupLayout(
       });
 
       const directColumnX = childSmallGroups.length > 0 ? childCursorX + 8 : 28;
-      const directStartY = childSmallGroups.length > 0 ? 90 : 56;
+      const directStartY = childSmallGroups.length > 0 ? 70 : 56;
 
       directMemberships.forEach((m, idx) => {
         membershipRelativePositions[`mem:${m.id}`] = {
           x: directColumnX,
-          y: directStartY + idx * 86,
+          y: directStartY + idx * 116,
         };
       });
 
       const directBottom =
         directMemberships.length > 0
-          ? directStartY + directMemberships.length * 86 + 24
+          ? directStartY + directMemberships.length * 116 + 24
           : 120;
 
       const lgWidth = Math.max(
         340,
-        directMemberships.length > 0 ? directColumnX + 216 : childCursorX + 12
+        directMemberships.length > 0 ? directColumnX + 224 : childCursorX + 12
       );
       const lgHeight = Math.max(260, maxChildBottom + 28, directBottom);
 
@@ -261,4 +261,96 @@ export function computeAutoLayoutPositions(
   }
 
   return positions;
+}
+
+// ============================================================================
+// 枠かぶらせ攻撃対策：矩形衝突検出＆自動押し出しエンジン
+// - グループ枠を伸ばした際、周囲の他グループや未所属ユーザー・直下メンバーが
+//   枠に覆い隠されたり所属しているように見えたりしないよう、外側へ自動押し出しする
+// ============================================================================
+
+export interface LayoutRect {
+  key: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function rectsOverlap(a: LayoutRect, b: LayoutRect, gap = 20): boolean {
+  return (
+    a.x < b.x + b.width + gap &&
+    a.x + a.width + gap > b.x &&
+    a.y < b.y + b.height + gap &&
+    a.y + a.height + gap > b.y
+  );
+}
+
+/**
+ * 基準矩形（anchorKey）を固定し、それと重なる他矩形（および連鎖的に重なった矩形）を外側へ押し出す。
+ */
+export function resolveRectPushoutCollisions(
+  rects: LayoutRect[],
+  anchorKey: string,
+  options?: { gap?: number; minX?: number; minY?: number; maxIterations?: number }
+): Record<string, NodePosition> {
+  const gap = options?.gap ?? 24;
+  const minX = options?.minX ?? -Infinity;
+  const minY = options?.minY ?? -Infinity;
+  const maxIterations = options?.maxIterations ?? 14;
+
+  const working = rects.map((r) => ({ ...r }));
+  const movedKeys = new Set<string>();
+
+  for (let iter = 0; iter < maxIterations; iter++) {
+    let anyMoved = false;
+
+    for (let i = 0; i < working.length; i++) {
+      for (let j = i + 1; j < working.length; j++) {
+        const a = working[i];
+        const b = working[j];
+        if (!rectsOverlap(a, b, gap)) continue;
+
+        let fixed = a;
+        let movable = b;
+        if (b.key === anchorKey) {
+          fixed = b;
+          movable = a;
+        }
+
+        const pushRight = fixed.x + fixed.width + gap - movable.x;
+        const pushLeft = movable.x + movable.width + gap - fixed.x;
+        const pushDown = fixed.y + fixed.height + gap - movable.y;
+        const pushUp = movable.y + movable.height + gap - fixed.y;
+
+        const candidates: Array<{ dx: number; dy: number; dist: number }> = [
+          { dx: pushRight, dy: 0, dist: Math.abs(pushRight) },
+          { dx: 0, dy: pushDown, dist: Math.abs(pushDown) },
+        ];
+        if (movable.x - pushLeft >= minX) {
+          candidates.push({ dx: -pushLeft, dy: 0, dist: Math.abs(pushLeft) });
+        }
+        if (movable.y - pushUp >= minY) {
+          candidates.push({ dx: 0, dy: -pushUp, dist: Math.abs(pushUp) });
+        }
+
+        candidates.sort((c1, c2) => c1.dist - c2.dist);
+        const best = candidates[0];
+        movable.x = Math.max(minX, Math.round(movable.x + best.dx));
+        movable.y = Math.max(minY, Math.round(movable.y + best.dy));
+        movedKeys.add(movable.key);
+        anyMoved = true;
+      }
+    }
+
+    if (!anyMoved) break;
+  }
+
+  const updates: Record<string, NodePosition> = {};
+  for (const r of working) {
+    if (movedKeys.has(r.key)) {
+      updates[r.key] = { x: Math.round(r.x), y: Math.round(r.y) };
+    }
+  }
+  return updates;
 }

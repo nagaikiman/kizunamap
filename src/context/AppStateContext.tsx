@@ -7,10 +7,12 @@ import type {
   DiagramViewMode,
   EditorEmailRecord,
   Group,
+  HandleSide,
   Membership,
   NodeDisplayStyle,
   NodePosition,
   Person,
+  PrivatePersonNote,
   ProfileIconDoc,
   Project,
   ProjectBundle,
@@ -26,6 +28,7 @@ import {
   DEMO_ADMIN_UID,
   DEMO_PROJECT_ID,
   INITIAL_INVITATIONS,
+  INITIAL_PRIVATE_NOTES_BY_UID,
   INITIAL_PROFILE_ICONS,
   INITIAL_TEST_USERS,
   INITIAL_USER_PROFILES,
@@ -35,8 +38,10 @@ import {
   assertCanUnlinkAccount,
   assertCanUpdateProfileIcon,
   assertCanUpdateUserProfile,
+  canAssignRoleTag,
   canCreateSelfPerson,
   canDeletePersonCard,
+  canEditGroup,
   canEditPersonCard,
   canManageRelationship,
   canReadUserProfile,
@@ -44,7 +49,12 @@ import {
   getPersonPrivilegeRole,
   type AuthActor,
 } from '../utils/securityGuards';
-import { generateUnfathomableId } from '../utils/validation';
+import {
+  generateUnfathomableId,
+  validateCurrentChallenge,
+  validateGroupLinks,
+} from '../utils/validation';
+import { normalizeGoogleCalendarId } from '../utils/googleCalendar';
 import { getFirebaseClients } from '../services/firebaseClient';
 import {
   loadWorkspaceFromFirestore,
@@ -61,6 +71,8 @@ interface PersistedLocalStore {
   profileIcons: Record<string, ProfileIconDoc>;
   invitations: AccountInvitation[];
   testUsers: TestSandboxUser[];
+  /** ログインユーザーごとの自分専用関係性メモ（uid -> targetPersonId -> note） */
+  privateNotesByUid?: Record<string, Record<string, PrivatePersonNote>>;
 }
 
 export interface UndoOperation {
@@ -114,7 +126,9 @@ export interface AppStateContextValue {
 
   // プロジェクト管理操作
   createProject: (name: string, description: string, isPublic: boolean) => Promise<string>;
-  updateProjectMeta: (patch: Partial<Pick<Project, 'name' | 'description' | 'isPublic'>>) => Promise<void>;
+  updateProjectMeta: (
+    patch: Partial<Pick<Project, 'name' | 'description' | 'isPublic' | 'allowPublicPersonRelations'>>
+  ) => Promise<void>;
   deleteCurrentProject: () => Promise<void>;
 
   // 管理者メンバー管理（管理者のみ：プロフィールUIDベースおよび後方互換メールベース）
@@ -123,17 +137,17 @@ export interface AppStateContextValue {
   addAdminUid: (uid: string) => Promise<void>;
   removeAdminUid: (uid: string) => Promise<void>;
 
-  // タグ管理（ロール・スキル・関係・グループ）
+  // タグ管理（ロール・スキル・関心・関係・グループ）
   upsertTag: (
-    category: 'roleTags' | 'skillTags' | 'relationTags' | 'groupTags',
+    category: 'roleTags' | 'skillTags' | 'interestTags' | 'relationTags' | 'groupTags',
     tag: TagItem
   ) => Promise<void>;
   reorderTags: (
-    category: 'roleTags' | 'skillTags' | 'relationTags' | 'groupTags',
+    category: 'roleTags' | 'skillTags' | 'interestTags' | 'relationTags' | 'groupTags',
     orderedTags: TagItem[]
   ) => Promise<void>;
   deleteTag: (
-    category: 'roleTags' | 'skillTags' | 'relationTags' | 'groupTags',
+    category: 'roleTags' | 'skillTags' | 'interestTags' | 'relationTags' | 'groupTags',
     tagId: string
   ) => Promise<void>;
 
@@ -177,10 +191,29 @@ export interface AppStateContextValue {
   fetchUserProfileOnDemand: (uid: string) => Promise<UserProfile | null>;
   updateSelfProfile: (
     targetUid: string,
-    profileInput: Pick<UserProfile, 'displayName' | 'bio' | 'links' | 'isPublic' | 'avatarPreset'>,
+    profileInput: Pick<
+      UserProfile,
+      | 'displayName'
+      | 'bio'
+      | 'links'
+      | 'isPublic'
+      | 'avatarPreset'
+      | 'currentChallenge'
+      | 'availabilityStatus'
+    >,
     newIconData?: { dataUrl: string; byteSize: number } | null,
     removeIcon?: boolean
   ) => Promise<void>;
+
+  // 自分だけの関係性メモ（VRChat風・本人限定・他者非公開・キャンバスの自分→相手矢印と完全連動）
+  myPrivateNotes: Record<string, PrivatePersonNote>;
+  savePrivatePersonNote: (
+    targetPersonId: string,
+    memo: string,
+    tags: string[],
+    handles?: { sourceHandle?: HandleSide | null; targetHandle?: HandleSide | null }
+  ) => Promise<void>;
+  deletePrivatePersonNote: (targetPersonId: string) => Promise<void>;
 
   // 人物とGoogleアカウントの安全なひも付け招待・承認・解除
   invitations: AccountInvitation[];
@@ -217,6 +250,7 @@ function loadInitialLocalStore(): PersistedLocalStore {
     profileIcons: { ...INITIAL_PROFILE_ICONS },
     invitations: [...INITIAL_INVITATIONS],
     testUsers: [...INITIAL_TEST_USERS],
+    privateNotesByUid: JSON.parse(JSON.stringify(INITIAL_PRIVATE_NOTES_BY_UID)),
   };
 }
 
@@ -232,6 +266,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           profileIcons: {},
           invitations: [],
           testUsers: [],
+          privateNotesByUid: {},
         }
       : loadInitialLocalStore()
   );
@@ -385,6 +420,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           profileIcons: snapshot.profileIcons,
           invitations: snapshot.invitations,
           testUsers: prev.testUsers,
+          privateNotesByUid: snapshot.privateNotesByUid ?? prev.privateNotesByUid ?? {},
         };
         storeRef.current = next;
         return next;
@@ -750,7 +786,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const updateProjectMeta = useCallback(
-    async (patch: Partial<Pick<Project, 'name' | 'description' | 'isPublic'>>) => {
+    async (
+      patch: Partial<Pick<Project, 'name' | 'description' | 'isPublic' | 'allowPublicPersonRelations'>>
+    ) => {
       if (!currentBundle) return;
       if (!permissions.isEditor) {
         throw new Error('PERMISSION_DENIED: プロジェクト編集権限がありません。');
@@ -985,7 +1023,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // タグ管理
   const upsertTag = useCallback(
     async (
-      category: 'roleTags' | 'skillTags' | 'relationTags' | 'groupTags',
+      category: 'roleTags' | 'skillTags' | 'interestTags' | 'relationTags' | 'groupTags',
       tag: TagItem
     ) => {
       if (!permissions.isEditor) {
@@ -994,7 +1032,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       await commitStoreUpdate((prev) => {
         const b = prev.projects[currentProjectId];
         if (!b) return prev;
-        const list = b.project[category];
+        const list = b.project[category] ?? [];
         const exists = list.some((t) => t.id === tag.id);
         const nextList = exists
           ? list.map((t) => (t.id === tag.id ? tag : t))
@@ -1020,7 +1058,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const reorderTags = useCallback(
     async (
-      category: 'roleTags' | 'skillTags' | 'relationTags' | 'groupTags',
+      category: 'roleTags' | 'skillTags' | 'interestTags' | 'relationTags' | 'groupTags',
       orderedTags: TagItem[]
     ) => {
       if (!permissions.isEditor) {
@@ -1050,7 +1088,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const deleteTag = useCallback(
     async (
-      category: 'roleTags' | 'skillTags' | 'relationTags' | 'groupTags',
+      category: 'roleTags' | 'skillTags' | 'interestTags' | 'relationTags' | 'groupTags',
       tagId: string
     ) => {
       if (!permissions.isEditor) {
@@ -1059,14 +1097,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       await commitStoreUpdate((prev) => {
         const b = prev.projects[currentProjectId];
         if (!b) return prev;
-        const nextList = b.project[category].filter((t) => t.id !== tagId);
+        const nextList = (b.project[category] ?? []).filter((t) => t.id !== tagId);
         // 参照している人物・所属・関係・グループからも安全に除去
         const nextPeople =
-          category === 'roleTags' || category === 'skillTags'
+          category === 'roleTags' || category === 'skillTags' || category === 'interestTags'
             ? b.people.map((p) => ({
                 ...p,
                 globalRoleIds: p.globalRoleIds.filter((id) => id !== tagId),
                 skillIds: p.skillIds.filter((id) => id !== tagId),
+                interestIds: (p.interestIds ?? []).filter((id) => id !== tagId),
               }))
             : b.people;
         const nextMemberships =
@@ -1458,25 +1497,62 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [commitStoreUpdate, currentProjectId, permissions.isEditor]
   );
 
-  // グループ追加・更新（二階層整合性＆グループアイコン保存対応）
+  // グループ追加・更新（二階層整合性＆グループアイコン保存＆グループオーナー編集対応）
   const upsertGroup = useCallback(
     async (
       groupInput: Omit<Group, 'projectId' | 'updatedAt'>,
       iconData?: { dataUrl: string; byteSize: number } | null
     ) => {
-      if (!permissions.isEditor) {
-        throw new Error('PERMISSION_DENIED: グループの編集にはプロジェクト編集権限が必要です。');
+      if (!currentBundle) return;
+      const existingGroup = currentBundle.groups.find((g) => g.id === groupInput.id);
+      const isAllowed = existingGroup
+        ? canEditGroup(actor, existingGroup, currentBundle)
+        : permissions.isEditor;
+      if (!isAllowed) {
+        throw new Error(
+          'PERMISSION_DENIED: グループの編集にはプロジェクト管理者またはグループオーナー権限が必要です。'
+        );
       }
+
+      // グループリンクのURL検証
+      const allLinks = [...(groupInput.links ?? []), ...(groupInput.memberLinks ?? [])];
+      if (allLinks.length > 0) {
+        const linkCheck = validateGroupLinks(allLinks);
+        if (!linkCheck.valid) {
+          throw new Error(`VALIDATION_ERROR: ${linkCheck.error}`);
+        }
+      }
+
+      // 公開GoogleカレンダーIDの検証・正規化
+      const calCheck = normalizeGoogleCalendarId(groupInput.googleCalendarId ?? '');
+      if (!calCheck.valid) {
+        throw new Error(`VALIDATION_ERROR: ${calCheck.error}`);
+      }
+
       const now = new Date().toISOString();
       await commitStoreUpdate((prev) => {
         const b = prev.projects[currentProjectId];
         if (!b) return prev;
 
-        if (groupInput.kind === 'small') {
-          if (!groupInput.parentGroupId) {
+        // グループオーナー（非管理者）は階層種別・親グループ・ownerUids の変更は不可
+        const prevExisting = b.groups.find((g) => g.id === groupInput.id);
+        const safeKind = !permissions.isAdmin && prevExisting ? prevExisting.kind : groupInput.kind;
+        const safeParentGroupId =
+          !permissions.isAdmin && prevExisting
+            ? prevExisting.parentGroupId
+            : safeKind === 'large'
+              ? null
+              : groupInput.parentGroupId;
+        const safeOwnerUids =
+          !permissions.isAdmin && prevExisting
+            ? prevExisting.ownerUids ?? []
+            : groupInput.ownerUids ?? prevExisting?.ownerUids ?? [];
+
+        if (safeKind === 'small') {
+          if (!safeParentGroupId) {
             throw new Error('VALIDATION_ERROR: 小グループには親の大グループが必要です。');
           }
-          const parent = b.groups.find((g) => g.id === groupInput.parentGroupId);
+          const parent = b.groups.find((g) => g.id === safeParentGroupId);
           if (!parent || parent.kind !== 'large') {
             throw new Error('VALIDATION_ERROR: 小グループの親には有効な大グループを指定してください。');
           }
@@ -1510,8 +1586,15 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         const newGroup: Group = {
           ...groupInput,
+          googleCalendarId: calCheck.calendarId,
+          kind: safeKind,
           projectId: currentProjectId,
-          parentGroupId: groupInput.kind === 'large' ? null : groupInput.parentGroupId,
+          parentGroupId: safeParentGroupId,
+          ownerUids: safeOwnerUids,
+          links: (groupInput.links ?? []).filter((l) => l.visibility === 'public'),
+          memberLinks: (groupInput.memberLinks ?? []).filter(
+            (l) => l.visibility === 'members_only'
+          ),
           iconId: nextIconId,
           iconRevision: nextIconRev,
           updatedAt: now,
@@ -1535,7 +1618,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         };
       });
     },
-    [commitStoreUpdate, currentProjectId, permissions.isEditor]
+    [actor, commitStoreUpdate, currentBundle, currentProjectId, permissions.isAdmin, permissions.isEditor]
   );
 
   // グループ削除（配下小グループ・所属・関係線・不要な画像文書も一括クリーンアップ）
@@ -1666,8 +1749,28 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           }
         }
 
+        if (personInput.currentChallenge) {
+          const chCheck = validateCurrentChallenge(personInput.currentChallenge);
+          if (!chCheck.valid) {
+            throw new Error(`VALIDATION_ERROR: ${chCheck.error}`);
+          }
+        }
+
+        // 保護ロール（adminOnly）の勝手な自称・解除を防止
+        const prevRoleIds = existing?.globalRoleIds ?? [];
+        const protectedRoleIds = new Set(
+          b.project.roleTags
+            .filter((t) => !canAssignRoleTag(actor, t, b, null))
+            .map((t) => t.id)
+        );
+        const safeGlobalRoleIds = [
+          ...personInput.globalRoleIds.filter((rid) => !protectedRoleIds.has(rid)),
+          ...prevRoleIds.filter((rid) => protectedRoleIds.has(rid)),
+        ];
+
         const nextPerson: Person = {
           ...personInput,
+          globalRoleIds: Array.from(new Set(safeGlobalRoleIds)),
           id: effectivePersonId,
           projectId: currentProjectId,
           linkedUid: resolvedLinkedUid,
@@ -1854,8 +1957,23 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             (m.personId === effectivePersonId && m.groupId === membershipInput.groupId)
         );
 
+        // 保護ロール（adminOnly）の勝手な自称・解除を防止（管理者または対象グループオーナーのみ変更可）
+        const prevRoleIds = existing?.roleIds ?? [];
+        const protectedRoleIds = new Set(
+          b.project.roleTags
+            .filter((t) => !canAssignRoleTag(actor, t, b, membershipInput.groupId))
+            .map((t) => t.id)
+        );
+        const safeRoleIds = Array.from(
+          new Set([
+            ...membershipInput.roleIds.filter((rid) => !protectedRoleIds.has(rid)),
+            ...prevRoleIds.filter((rid) => protectedRoleIds.has(rid)),
+          ])
+        );
+
         const nextMem: Membership = {
           ...membershipInput,
+          roleIds: safeRoleIds,
           id: existing ? existing.id : membershipInput.id,
           personId: effectivePersonId,
           projectId: currentProjectId,
@@ -2002,6 +2120,11 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const upsertRelationship = useCallback(
     async (relInput: Omit<Relationship, 'projectId' | 'updatedAt'>) => {
       if (!currentBundle) return;
+      if (relInput.sourceKind === 'person' && relInput.targetKind === 'person') {
+        throw new Error(
+          'VALIDATION_ERROR: 人と人との公開関係線は廃止されました。個人同士の関係は「自分だけの関係性メモ」（つなぐ機能と連動・他者非公開）をご利用ください。'
+        );
+      }
       if (!canManageRelationship(actor, relInput, currentBundle)) {
         throw new Error(
           'PERMISSION_DENIED: 一般ログインユーザーは、自分自身の人物カードが接続元または接続先に含まれる関係線のみ作成・編集できます。'
@@ -2099,7 +2222,16 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const updateSelfProfile = useCallback(
     async (
       targetUid: string,
-      profileInput: Pick<UserProfile, 'displayName' | 'bio' | 'links' | 'isPublic' | 'avatarPreset'>,
+      profileInput: Pick<
+        UserProfile,
+        | 'displayName'
+        | 'bio'
+        | 'links'
+        | 'isPublic'
+        | 'avatarPreset'
+        | 'currentChallenge'
+        | 'availabilityStatus'
+      >,
       newIconData?: { dataUrl: string; byteSize: number } | null,
       removeIcon?: boolean
     ) => {
@@ -2107,6 +2239,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const now = new Date().toISOString();
       const currentRev = existing?.iconRevision || 0;
       const nextRev = newIconData ? currentRev + 1 : removeIcon ? 0 : currentRev;
+
+      const challengeVal = (profileInput.currentChallenge ?? existing?.currentChallenge ?? '').trim();
+      const chCheck = validateCurrentChallenge(challengeVal);
+      if (!chCheck.valid) {
+        throw new Error(`VALIDATION_ERROR: ${chCheck.error}`);
+      }
 
       const nextProfile: UserProfile = {
         ownerUid: targetUid,
@@ -2116,6 +2254,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isPublic: profileInput.isPublic,
         iconRevision: nextRev,
         avatarPreset: profileInput.avatarPreset || 'user',
+        currentChallenge: challengeVal,
+        availabilityStatus:
+          profileInput.availabilityStatus ?? existing?.availabilityStatus ?? 'unset',
         updatedAt: now,
       };
 
@@ -2164,6 +2305,82 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
     },
     [actor, commitStoreUpdate, store.profileIcons, store.userProfiles]
+  );
+
+  // 自分だけの関係性メモ（VRChat風・完全本人限定・管理者にも非公開）
+  const myPrivateNotes = useMemo(() => {
+    if (!actor.uid) return {};
+    return store.privateNotesByUid?.[actor.uid] ?? {};
+  }, [actor.uid, store.privateNotesByUid]);
+
+  const savePrivatePersonNote = useCallback(
+    async (
+      targetPersonId: string,
+      memo: string,
+      tags: string[],
+      handles?: { sourceHandle?: HandleSide | null; targetHandle?: HandleSide | null }
+    ) => {
+      if (!actor.uid) {
+        throw new Error('PERMISSION_DENIED: 自分だけの関係性メモを保存するにはログインが必要です。');
+      }
+      const trimmedMemo = memo.trim().slice(0, 400);
+      const cleanTags = tags
+        .map((t) => t.trim().slice(0, 30))
+        .filter(Boolean)
+        .slice(0, 8);
+      const now = new Date().toISOString();
+      const uid = actor.uid;
+
+      await commitStoreUpdate((prev) => {
+        const prevMap = prev.privateNotesByUid ?? {};
+        const prevUserNotes = prevMap[uid] ?? {};
+        const existingNote = prevUserNotes[targetPersonId];
+        return {
+          ...prev,
+          privateNotesByUid: {
+            ...prevMap,
+            [uid]: {
+              ...prevUserNotes,
+              [targetPersonId]: {
+                targetPersonId,
+                memo: trimmedMemo,
+                tags: cleanTags,
+                sourceHandle:
+                  handles?.sourceHandle !== undefined
+                    ? handles.sourceHandle
+                    : existingNote?.sourceHandle ?? null,
+                targetHandle:
+                  handles?.targetHandle !== undefined
+                    ? handles.targetHandle
+                    : existingNote?.targetHandle ?? null,
+                updatedAt: now,
+              },
+            },
+          },
+        };
+      });
+    },
+    [actor.uid, commitStoreUpdate]
+  );
+
+  const deletePrivatePersonNote = useCallback(
+    async (targetPersonId: string) => {
+      if (!actor.uid) return;
+      const uid = actor.uid;
+      await commitStoreUpdate((prev) => {
+        const prevMap = prev.privateNotesByUid ?? {};
+        const prevUserNotes = { ...(prevMap[uid] ?? {}) };
+        delete prevUserNotes[targetPersonId];
+        return {
+          ...prev,
+          privateNotesByUid: {
+            ...prevMap,
+            [uid]: prevUserNotes,
+          },
+        };
+      });
+    },
+    [actor.uid, commitStoreUpdate]
   );
 
   // 人物とGoogleアカウントのひも付け招待作成（管理者のみ）
@@ -2447,7 +2664,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       profileIcons: { ...INITIAL_PROFILE_ICONS },
       invitations: [...INITIAL_INVITATIONS],
       testUsers: [...INITIAL_TEST_USERS],
+      privateNotesByUid: JSON.parse(JSON.stringify(INITIAL_PRIVATE_NOTES_BY_UID)),
     };
+    storeRef.current = fresh;
     setStore(fresh);
     setActiveTestUserUid(DEMO_ADMIN_UID);
     setCurrentProjectId(DEMO_PROJECT_ID);
@@ -2515,6 +2734,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     profileIcons: store.profileIcons,
     fetchUserProfileOnDemand,
     updateSelfProfile,
+    myPrivateNotes,
+    savePrivatePersonNote,
+    deletePrivatePersonNote,
     invitations: store.invitations,
     createAccountInvitation,
     approveAccountInvitation,

@@ -1,4 +1,4 @@
-import type { ProfileLink } from '../types/domain';
+import type { GroupLink, ProfileLink } from '../types/domain';
 
 const segmenter =
   typeof Intl !== 'undefined' && 'Segmenter' in Intl
@@ -58,6 +58,20 @@ export function validateProfileBio(bio: string): { valid: boolean; error?: strin
 }
 
 /**
+ * 「今これにチャレンジ中！」（最大140文字）の検証
+ */
+export function validateCurrentChallenge(text: string): { valid: boolean; error?: string } {
+  const { effectiveCount } = getSafeCharCount(text);
+  if (effectiveCount > 140) {
+    return {
+      valid: false,
+      error: `「今チャレンジ中！」は140文字以内で入力してください（現在: ${effectiveCount} / 140）`,
+    };
+  }
+  return { valid: true };
+}
+
+/**
  * URL検証（http:// または https:// のみ許可、javascript: や data: 等を拒否、最大2,048文字）
  */
 export function validateSafeHttpUrl(url: string): { valid: boolean; error?: string } {
@@ -110,6 +124,36 @@ export function validateProfileLinks(links: ProfileLink[]): { valid: boolean; er
     const urlCheck = validateSafeHttpUrl(link.url);
     if (!urlCheck.valid) {
       return { valid: false, error: `リンク${i + 1}: ${urlCheck.error}` };
+    }
+  }
+  return { valid: true };
+}
+
+/**
+ * グループ外部リンク配列（最大5個、ラベル最大50文字、URL最大2048文字）の検証
+ */
+export function validateGroupLinks(links: GroupLink[]): { valid: boolean; error?: string } {
+  if (links.length > 5) {
+    return { valid: false, error: 'グループリンクは最大5個まで登録できます' };
+  }
+  for (let i = 0; i < links.length; i++) {
+    const link = links[i];
+    const labelCount = getSafeCharCount(link.label.trim()).effectiveCount;
+    if (labelCount < 1) {
+      return { valid: false, error: `リンク${i + 1}の表示ラベルを入力してください` };
+    }
+    if (labelCount > 50) {
+      return {
+        valid: false,
+        error: `リンク${i + 1}の表示ラベルは50文字以内で入力してください（現在: ${labelCount}文字）`,
+      };
+    }
+    const urlCheck = validateSafeHttpUrl(link.url);
+    if (!urlCheck.valid) {
+      return { valid: false, error: `リンク${i + 1}: ${urlCheck.error}` };
+    }
+    if (link.visibility !== 'public' && link.visibility !== 'members_only') {
+      return { valid: false, error: `リンク${i + 1}の公開範囲が不正です` };
     }
   }
   return { valid: true };

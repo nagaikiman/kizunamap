@@ -2,18 +2,25 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   Building2,
+  Calendar,
   Eye,
   GitCommitHorizontal,
+  Globe,
   ImagePlus,
+  Link2,
+  Lock,
   Plus,
+  ShieldCheck,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext';
 import type {
+  AvailabilityStatus,
   EntityKind,
   Group,
+  GroupLink,
   HandleSide,
   Person,
   RelationDirection,
@@ -21,14 +28,19 @@ import type {
 } from '../../types/domain';
 import {
   analyzeGroupDeletionImpact,
+  formatGroupHierarchyName,
+  sortGroupsHierarchically,
   validateAndAnalyzeGroupParentChange,
 } from '../../utils/groupRules';
 import {
+  canAssignRoleTag,
   canDeletePersonCard,
   canManageRelationship,
+  canReadUserProfile,
   getPersonPrivilegeRole,
 } from '../../utils/securityGuards';
 import { generateUnfathomableId } from '../../utils/validation';
+import { normalizeGoogleCalendarId } from '../../utils/googleCalendar';
 import { AvatarBadge, AVATAR_PRESET_OPTIONS } from '../common/AvatarBadge';
 import { IconCropperModal } from './IconCropperModal';
 
@@ -81,6 +93,11 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
   const [displayName, setDisplayName] = useState(existing?.displayName || defaultSelfName);
   const [globalRoleIds, setGlobalRoleIds] = useState<string[]>(existing?.globalRoleIds || []);
   const [skillIds, setSkillIds] = useState<string[]>(existing?.skillIds || []);
+  const [interestIds, setInterestIds] = useState<string[]>(existing?.interestIds || []);
+  const [currentChallenge, setCurrentChallenge] = useState(existing?.currentChallenge || '');
+  const [availabilityStatus, setAvailabilityStatus] = useState<AvailabilityStatus>(
+    existing?.availabilityStatus || 'unset'
+  );
   const [color, setColor] = useState(existing?.color || '#2563eb');
   const [projectMemo, setProjectMemo] = useState(existing?.projectMemo || '');
   const [avatarPreset, setAvatarPreset] = useState(existing?.avatarPreset || 'user');
@@ -123,6 +140,9 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
           displayName: displayName.trim(),
           globalRoleIds,
           skillIds,
+          interestIds,
+          currentChallenge: currentChallenge.trim(),
+          availabilityStatus,
           color,
           projectMemo: projectMemo.trim(),
           tempIconId: existing?.tempIconId || null,
@@ -312,18 +332,29 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
             <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
               {currentBundle.project.roleTags.map((tag) => {
                 const selected = globalRoleIds.includes(tag.id);
+                const allowed = canAssignRoleTag(actor, tag, currentBundle, null);
                 return (
                   <button
                     key={tag.id}
                     type="button"
-                    onClick={() => setGlobalRoleIds((prev) => toggleInArray(prev, tag.id))}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-bold transition border ${
+                    disabled={!allowed}
+                    title={
+                      !allowed
+                        ? 'この役職ロールは管理者またはグループオーナーのみ付与・解除できます'
+                        : undefined
+                    }
+                    onClick={() => {
+                      if (!allowed) return;
+                      setGlobalRoleIds((prev) => toggleInArray(prev, tag.id));
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition border ${
                       selected
                         ? 'text-white shadow-xs border-transparent'
                         : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
-                    }`}
+                    } ${!allowed ? 'opacity-55 cursor-not-allowed' : ''}`}
                     style={selected ? { backgroundColor: tag.color } : undefined}
                   >
+                    {!allowed && <Lock size={11} />}
                     {selected ? '✓ ' : '+ '}
                     {tag.name}
                   </button>
@@ -360,6 +391,68 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
             </div>
           </div>
 
+          {/* 関心・やってみたいテーマタグ */}
+          {(currentBundle.project.interestTags ?? []).length > 0 && (
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-slate-700">
+                関心・やってみたいテーマ（複数選択可・勉強会/イベント企画の参考に）
+              </label>
+              <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                {(currentBundle.project.interestTags ?? []).map((tag) => {
+                  const selected = interestIds.includes(tag.id);
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      onClick={() => setInterestIds((prev) => toggleInArray(prev, tag.id))}
+                      className={`rounded-full px-2.5 py-1 text-xs font-semibold transition border ${
+                        selected
+                          ? 'text-white border-transparent'
+                          : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                      }`}
+                      style={selected ? { backgroundColor: tag.color } : undefined}
+                    >
+                      {selected ? '✓ #' : '+ #'}
+                      {tag.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 今これにチャレンジ中！ ＆ イベント・声かけステータス */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+            <div className="md:col-span-7">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                🔥 今これにチャレンジ中！（最大140文字）
+              </label>
+              <input
+                type="text"
+                maxLength={140}
+                placeholder="例: 生成AIエージェント構築にチャレンジ中！"
+                value={currentChallenge}
+                onChange={(e) => setCurrentChallenge(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs"
+              />
+            </div>
+            <div className="md:col-span-5">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                イベント・声かけステータス
+              </label>
+              <select
+                value={availabilityStatus}
+                onChange={(e) => setAvailabilityStatus(e.target.value as AvailabilityStatus)}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
+              >
+                <option value="unset">未設定</option>
+                <option value="open">🟢 イベント誘ってOK・相談歓迎</option>
+                <option value="interested">🟡 テーマ次第で参加したい</option>
+                <option value="busy">🟠 今は集中・多忙期</option>
+              </select>
+            </div>
+          </div>
+
           {/* 所属グループと所属先ごとの役割管理 */}
           <div className="rounded-2xl border border-indigo-200 bg-indigo-50/30 p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -389,7 +482,9 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
                             className="w-2.5 h-2.5 rounded-full"
                             style={{ backgroundColor: grp.color }}
                           />
-                          <span className="text-xs font-bold text-slate-800">{grp.name}</span>
+                          <span className="text-xs font-bold text-slate-800">
+                            {formatGroupHierarchyName(grp, currentBundle.groups)}
+                          </span>
                           <span className="text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
                             {grp.kind === 'large' ? '大グループ直接' : '小グループ'}
                           </span>
@@ -406,11 +501,19 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
                       <div className="flex flex-wrap gap-1">
                         {currentBundle.project.roleTags.map((rTag) => {
                           const hasRole = m.roleIds.includes(rTag.id);
+                          const allowed = canAssignRoleTag(actor, rTag, currentBundle, m.groupId);
                           return (
                             <button
                               key={rTag.id}
                               type="button"
+                              disabled={!allowed}
+                              title={
+                                !allowed
+                                  ? 'この役職ロールは管理者またはグループオーナーのみ付与・解除できます'
+                                  : undefined
+                              }
                               onClick={() => {
+                                if (!allowed) return;
                                 const nextRoles = toggleInArray(m.roleIds, rTag.id);
                                 upsertMembership({
                                   id: m.id,
@@ -420,13 +523,14 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
                                   memo: m.memo,
                                 });
                               }}
-                              className={`rounded px-2 py-0.5 text-[11px] font-bold border transition ${
+                              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold border transition ${
                                 hasRole
                                   ? 'text-white border-transparent'
                                   : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
-                              }`}
+                              } ${!allowed ? 'opacity-55 cursor-not-allowed' : ''}`}
                               style={hasRole ? { backgroundColor: rTag.color } : undefined}
                             >
+                              {!allowed && <Lock size={10} />}
                               {hasRole ? '✓ ' : '+ '}
                               {rTag.name}
                             </button>
@@ -451,9 +555,10 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
                   className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
                 >
                   <option value="">-- 所属先グループを選択 --</option>
-                  {currentBundle.groups.map((g) => (
+                  {sortGroupsHierarchically(currentBundle.groups).map((g) => (
                     <option key={g.id} value={g.id}>
-                      [{g.kind === 'large' ? '大グループ' : '小グループ'}] {g.name}
+                      {formatGroupHierarchyName(g, currentBundle.groups, { preferShortName: true })}
+                      {g.kind === 'large' ? '（大グループ直接）' : ''}
                     </option>
                   ))}
                 </select>
@@ -474,20 +579,29 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
                   <div className="flex flex-wrap gap-1">
                     {currentBundle.project.roleTags.map((tag) => {
                       const active = selectedGroupRoleIds.includes(tag.id);
+                      const allowed = canAssignRoleTag(actor, tag, currentBundle, selectedGroupId);
                       return (
                         <button
                           key={tag.id}
                           type="button"
-                          onClick={() =>
-                            setSelectedGroupRoleIds((prev) => toggleInArray(prev, tag.id))
+                          disabled={!allowed}
+                          title={
+                            !allowed
+                              ? 'この役職ロールは管理者またはグループオーナーのみ付与できます'
+                              : undefined
                           }
-                          className={`rounded px-2 py-0.5 text-[11px] font-bold border ${
+                          onClick={() => {
+                            if (!allowed) return;
+                            setSelectedGroupRoleIds((prev) => toggleInArray(prev, tag.id));
+                          }}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold border ${
                             active
                               ? 'text-white border-transparent'
                               : 'bg-slate-50 text-slate-600 border-slate-300'
-                          }`}
+                          } ${!allowed ? 'opacity-55 cursor-not-allowed' : ''}`}
                           style={active ? { backgroundColor: tag.color } : undefined}
                         >
+                          {!allowed && <Lock size={10} />}
                           {active ? '✓ ' : '+ '}
                           {tag.name}
                         </button>
@@ -682,13 +796,15 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
   defaultParentId = null,
   onClose,
 }) => {
-  const { currentBundle, upsertGroup, deleteGroupWithCascade } = useAppState();
+  const { currentBundle, actor, permissions, userProfiles, upsertGroup, deleteGroupWithCascade } =
+    useAppState();
 
   const existing = groupId
     ? currentBundle?.groups.find((g) => g.id === groupId) || null
     : null;
 
   const [name, setName] = useState(existing?.name || '');
+  const [shortName, setShortName] = useState(existing?.shortName || '');
   const [kind, setKind] = useState<'large' | 'small'>(
     existing ? existing.kind : defaultParentId ? 'small' : 'large'
   );
@@ -698,6 +814,15 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
   const [color, setColor] = useState(existing?.color || '#2563eb');
   const [description, setDescription] = useState(existing?.description || '');
   const [tags, setTags] = useState<string[]>(existing?.tags || []);
+  const [groupLinks, setGroupLinks] = useState<GroupLink[]>(() => [
+    ...(existing?.links ?? []),
+    ...(existing?.memberLinks ?? []),
+  ]);
+  const [ownerUids, setOwnerUids] = useState<string[]>(existing?.ownerUids ?? []);
+  const [googleCalendarId, setGoogleCalendarId] = useState<string>(
+    existing?.googleCalendarId ?? ''
+  );
+  const [selectedOwnerCandidateUid, setSelectedOwnerCandidateUid] = useState('');
   const [avatarPreset, setAvatarPreset] = useState(existing?.avatarPreset || 'building');
   const [iconData, setIconData] = useState<{ dataUrl: string; byteSize: number } | null | undefined>(
     undefined
@@ -754,15 +879,33 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
     }
 
     try {
+      const calCheck = normalizeGoogleCalendarId(googleCalendarId);
+      if (!calCheck.valid) {
+        setErrorMsg(calCheck.error || 'Googleカレンダーアドレスの形式が正しくありません。');
+        return;
+      }
+
+      const publicLinks = groupLinks
+        .filter((l) => l.visibility === 'public' && (l.label.trim() || l.url.trim()))
+        .map((l) => ({ ...l, label: l.label.trim(), url: l.url.trim() }));
+      const memberOnlyLinks = groupLinks
+        .filter((l) => l.visibility === 'members_only' && (l.label.trim() || l.url.trim()))
+        .map((l) => ({ ...l, label: l.label.trim(), url: l.url.trim() }));
+
       await upsertGroup(
         {
           id: existing ? existing.id : generateUnfathomableId('grp'),
           name: name.trim(),
+          shortName: shortName.trim().slice(0, 16),
           kind,
           parentGroupId: kind === 'large' ? null : parentGroupId,
           color,
           description: description.trim(),
           tags,
+          links: publicLinks,
+          memberLinks: memberOnlyLinks,
+          ownerUids,
+          googleCalendarId: calCheck.calendarId,
           iconId: existing?.iconId || null,
           iconRevision: existing?.iconRevision || 0,
           avatarPreset,
@@ -822,6 +965,7 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
                   <label className="block text-xs font-bold text-slate-700 mb-1">階層種別</label>
                   <select
                     value={kind}
+                    disabled={!permissions.isAdmin && Boolean(existing)}
                     onChange={(e) => {
                       const nextK = e.target.value as 'large' | 'small';
                       setKind(nextK);
@@ -831,33 +975,49 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
                         setParentGroupId(largeGroups[0].id);
                       }
                     }}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold disabled:bg-slate-100"
                   >
                     <option value="large">大グループ（親なし）</option>
                     <option value="small">小グループ（大グループ配下）</option>
                   </select>
                 </div>
 
-                {kind === 'small' && (
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      親の大グループ
-                    </label>
-                    <select
-                      value={parentGroupId || ''}
-                      onChange={(e) => setParentGroupId(e.target.value || null)}
-                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
-                    >
-                      <option value="">-- 選択 --</option>
-                      {largeGroups.map((lg) => (
-                        <option key={lg.id} value={lg.id}>
-                          {lg.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    グループ略称（任意・選択枠用）
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={16}
+                    placeholder="例: 開発本部 / FE班"
+                    value={shortName}
+                    onChange={(e) => setShortName(e.target.value)}
+                    data-testid="group-short-name-input"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </div>
               </div>
+
+              {kind === 'small' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    親の大グループ
+                  </label>
+                  <select
+                    value={parentGroupId || ''}
+                    disabled={!permissions.isAdmin && Boolean(existing)}
+                    onChange={(e) => setParentGroupId(e.target.value || null)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs disabled:bg-slate-100"
+                  >
+                    <option value="">-- 選択 --</option>
+                    {largeGroups.map((lg) => (
+                      <option key={lg.id} value={lg.id}>
+                        {lg.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="md:col-span-5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
@@ -929,15 +1089,223 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">説明</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">説明・活動紹介</label>
             <textarea
               rows={2}
               maxLength={500}
+              placeholder="グループの活動内容や参加方法・歓迎する人などを記載できます"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs"
             />
           </div>
+
+          {/* グループ外部リンク（Connpass / Slack / Discord / ポータル等・公開範囲付き） */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                <Link2 size={14} className="text-indigo-600" />
+                グループ公式・コミュニティリンク（最大5件）
+              </label>
+              {groupLinks.length < 5 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setGroupLinks((prev) => [
+                      ...prev,
+                      { label: '', url: 'https://', visibility: 'public' },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-white border border-slate-300 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  <Plus size={12} /> リンクを追加
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Connpass・ポータル等は「全員公開」、Slack/Discord招待リンク等は「ログインメンバー限定」に設定できます。
+            </p>
+            {groupLinks.map((link, idx) => (
+              <div
+                key={idx}
+                className="grid grid-cols-12 gap-1.5 items-center bg-white p-2 rounded-lg border border-slate-200"
+              >
+                <div className="col-span-3">
+                  <input
+                    type="text"
+                    placeholder="例: Connpass / Slack"
+                    maxLength={50}
+                    value={link.label}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setGroupLinks((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, label: val } : item))
+                      );
+                    }}
+                    className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                  />
+                </div>
+                <div className="col-span-5">
+                  <input
+                    type="url"
+                    placeholder="https://..."
+                    value={link.url}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setGroupLinks((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, url: val } : item))
+                      );
+                    }}
+                    className="w-full rounded border border-slate-300 px-2 py-1 text-xs font-mono"
+                  />
+                </div>
+                <div className="col-span-3">
+                  <select
+                    value={link.visibility}
+                    onChange={(e) => {
+                      const vis = e.target.value as 'public' | 'members_only';
+                      setGroupLinks((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, visibility: vis } : item))
+                      );
+                    }}
+                    className="w-full rounded border border-slate-300 px-1.5 py-1 text-[11px] font-semibold"
+                  >
+                    <option value="public">🌐 全員公開</option>
+                    <option value="members_only">🔒 ログイン限定</option>
+                  </select>
+                </div>
+                <div className="col-span-1 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setGroupLinks((prev) => prev.filter((_, i) => i !== idx))}
+                    className="p-1 text-rose-500 hover:bg-rose-50 rounded"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* 公開Googleカレンダー連携（任意・グループカレンダー画面に表示） */}
+          {(() => {
+            const calPreview = normalizeGoogleCalendarId(googleCalendarId);
+            return (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+                <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                  <Calendar size={14} className="text-indigo-600" />
+                  グループの公開Googleカレンダー設定（任意）
+                </label>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Googleカレンダーの「カレンダーID（例: <code>xxxx@group.calendar.google.com</code>）」または埋め込みURLを貼り付けると、「グループカレンダー」タブに全員分の予定として統合表示されます（※Googleカレンダー側で「一般公開」をONにしてください）。
+                </p>
+                <input
+                  type="text"
+                  placeholder="例: xxxxxxxx@group.calendar.google.com または埋め込みURL"
+                  value={googleCalendarId}
+                  onChange={(e) => setGoogleCalendarId(e.target.value)}
+                  data-testid="group-google-calendar-input"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                />
+                {googleCalendarId.trim() && (
+                  calPreview.valid ? (
+                    <div className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 break-all">
+                      ✓ 認識されたカレンダーID: <span className="font-mono">{calPreview.calendarId}</span>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                      {calPreview.error}
+                    </div>
+                  )
+                )}
+              </div>
+            );
+          })()}
+
+          {/* グループオーナー管理（プロジェクト管理者のみ編集可能） */}
+          {permissions.isAdmin && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between flex-wrap gap-1">
+                <label className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                  <ShieldCheck size={14} className="text-indigo-600" />
+                  グループオーナー設定（管理者専用）
+                </label>
+                <span className="text-[10px] text-indigo-700">
+                  任命された人はこのグループの説明・リンク・役職ロールを編集できます
+                </span>
+              </div>
+
+              <div className="flex gap-2">
+                <select
+                  value={selectedOwnerCandidateUid}
+                  onChange={(e) => setSelectedOwnerCandidateUid(e.target.value)}
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="">-- グループオーナーに追加するメンバーを選択 --</option>
+                  {currentBundle.people
+                    .filter((p) => p.linkedUid && !ownerUids.includes(p.linkedUid))
+                    .map((p) => {
+                      const prof = p.linkedUid ? userProfiles[p.linkedUid] : undefined;
+                      const label =
+                        prof && canReadUserProfile(actor, prof) && prof.displayName !== p.displayName
+                          ? `${prof.displayName}（図上: ${p.displayName}）`
+                          : p.displayName;
+                      return (
+                        <option key={p.linkedUid!} value={p.linkedUid!}>
+                          {label}
+                        </option>
+                      );
+                    })}
+                </select>
+                <button
+                  type="button"
+                  disabled={!selectedOwnerCandidateUid}
+                  onClick={() => {
+                    if (!selectedOwnerCandidateUid) return;
+                    setOwnerUids((prev) =>
+                      prev.includes(selectedOwnerCandidateUid)
+                        ? prev
+                        : [...prev, selectedOwnerCandidateUid]
+                    );
+                    setSelectedOwnerCandidateUid('');
+                  }}
+                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  ＋ 追加
+                </button>
+              </div>
+
+              {ownerUids.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {ownerUids.map((uid) => {
+                    const p = currentBundle.people.find((x) => x.linkedUid === uid);
+                    const prof = userProfiles[uid];
+                    const label =
+                      prof && canReadUserProfile(actor, prof)
+                        ? prof.displayName
+                        : p?.displayName || uid;
+                    return (
+                      <span
+                        key={uid}
+                        className="inline-flex items-center gap-1 rounded-full bg-white border border-indigo-200 px-2.5 py-0.5 text-xs font-bold text-indigo-800"
+                      >
+                        <Globe size={11} className="text-indigo-500" />
+                        {label}
+                        <button
+                          type="button"
+                          onClick={() => setOwnerUids((prev) => prev.filter((id) => id !== uid))}
+                          className="ml-0.5 text-rose-500 hover:text-rose-700"
+                          title="グループオーナー解除"
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 削除確認（影響表示付き） */}
           {existing && confirmDelete && deletionImpact && (
@@ -974,7 +1342,7 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
           )}
 
           <div className="flex items-center justify-between border-t border-slate-200 pt-4">
-            {existing && !confirmDelete ? (
+            {existing && permissions.isAdmin && !confirmDelete ? (
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}
@@ -1148,7 +1516,10 @@ export const RelationshipEditorModal: React.FC<RelationshipEditorModalProps> = (
             </div>
           )}
 
-          {/* 接続元と接続先 */}
+          {/* 接続元と接続先（公開関係線はグループ関連のみ・人と人との公開関係線は撤廃） */}
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5 text-[11px] text-indigo-900">
+            公開の関係線はグループ同士（またはグループとの連携）用です。個人同士の関係メモは「つなぐ」で人物同士を結ぶか、相手のプロフィール内の「自分だけの関係性メモ」から非公開で登録できます。
+          </div>
           <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
             <div className="space-y-1.5">
               <label className="block text-[11px] font-bold text-slate-600">接続元 (From)</label>
@@ -1162,11 +1533,15 @@ export const RelationshipEditorModal: React.FC<RelationshipEditorModalProps> = (
                       ? currentBundle.people[0]?.id || ''
                       : currentBundle.groups[0]?.id || ''
                   );
+                  if (k === 'person' && targetKind === 'person') {
+                    setTargetKind('group');
+                    setTargetId(currentBundle.groups[0]?.id || '');
+                  }
                 }}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
               >
-                <option value="person">人物</option>
                 <option value="group">グループ</option>
+                <option value="person">人物（グループとの連携のみ）</option>
               </select>
               <select
                 value={sourceId}
@@ -1179,9 +1554,9 @@ export const RelationshipEditorModal: React.FC<RelationshipEditorModalProps> = (
                         {p.displayName}
                       </option>
                     ))
-                  : currentBundle.groups.map((g) => (
+                  : sortGroupsHierarchically(currentBundle.groups).map((g) => (
                       <option key={g.id} value={g.id}>
-                        {g.name}
+                        {formatGroupHierarchyName(g, currentBundle.groups, { preferShortName: true })}
                       </option>
                     ))}
               </select>
@@ -1199,11 +1574,17 @@ export const RelationshipEditorModal: React.FC<RelationshipEditorModalProps> = (
                       ? currentBundle.people[0]?.id || ''
                       : currentBundle.groups[0]?.id || ''
                   );
+                  if (k === 'person' && sourceKind === 'person') {
+                    setSourceKind('group');
+                    setSourceId(currentBundle.groups[0]?.id || '');
+                  }
                 }}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
               >
-                <option value="person">人物</option>
                 <option value="group">グループ</option>
+                {sourceKind !== 'person' && (
+                  <option value="person">人物（グループとの連携のみ）</option>
+                )}
               </select>
               <select
                 value={targetId}
@@ -1216,9 +1597,9 @@ export const RelationshipEditorModal: React.FC<RelationshipEditorModalProps> = (
                         {p.displayName}
                       </option>
                     ))
-                  : currentBundle.groups.map((g) => (
+                  : sortGroupsHierarchically(currentBundle.groups).map((g) => (
                       <option key={g.id} value={g.id}>
-                        {g.name}
+                        {formatGroupHierarchyName(g, currentBundle.groups, { preferShortName: true })}
                       </option>
                     ))}
               </select>
@@ -1323,6 +1704,185 @@ export const RelationshipEditorModal: React.FC<RelationshipEditorModalProps> = (
                 className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
               >
                 保存する
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 4. グループ所属・ロール クイック編集モーダル（グループ所属線ON時の接続・ダブルクリック用）
+// ============================================================================
+interface MembershipQuickEditorModalProps {
+  membershipId?: string | null;
+  personId: string;
+  groupId: string;
+  onClose: () => void;
+}
+
+export const MembershipQuickEditorModal: React.FC<MembershipQuickEditorModalProps> = ({
+  membershipId,
+  personId,
+  groupId,
+  onClose,
+}) => {
+  const { currentBundle, actor, upsertMembership, deleteMembership } = useAppState();
+  const existing = currentBundle?.memberships.find(
+    (m) => (membershipId && m.id === membershipId) || (m.personId === personId && m.groupId === groupId)
+  );
+  const person = currentBundle?.people.find((p) => p.id === personId);
+  const group = currentBundle?.groups.find((g) => g.id === groupId);
+
+  const [roleIds, setRoleIds] = useState<string[]>(existing?.roleIds ?? []);
+  const [memo, setMemo] = useState(existing?.memo ?? '');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  if (!currentBundle || !person || !group) return null;
+
+  const toggleRole = (rid: string) =>
+    setRoleIds((prev) => (prev.includes(rid) ? prev.filter((x) => x !== rid) : [...prev, rid]));
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    try {
+      await upsertMembership({
+        id: existing ? existing.id : generateUnfathomableId('mem'),
+        personId: person.id,
+        groupId: group.id,
+        roleIds,
+        memo: memo.trim(),
+      });
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+          <h3 className="text-sm font-extrabold text-slate-800 flex items-center gap-2">
+            <Building2 size={16} className="text-indigo-600" />
+            {existing ? 'グループ所属・ロールの編集' : 'グループへの所属を追加'}
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-200"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSave} className="p-5 space-y-4">
+          {errorMsg && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1 text-xs">
+            <div className="font-bold text-slate-800">
+              人物：<span className="text-indigo-700">{person.displayName}</span>
+            </div>
+            <div className="font-bold text-slate-800">
+              所属先：
+              <span style={{ color: group.color }}>
+                {formatGroupHierarchyName(group, currentBundle.groups)}
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700">
+              このグループでの役割（複数選択可）
+            </label>
+            <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              {currentBundle.project.roleTags.map((tag) => {
+                const selected = roleIds.includes(tag.id);
+                const allowed = canAssignRoleTag(actor, tag, currentBundle, group.id);
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    disabled={!allowed}
+                    title={
+                      !allowed
+                        ? 'この役職ロールは管理者またはグループオーナーのみ付与・解除できます'
+                        : undefined
+                    }
+                    onClick={() => {
+                      if (!allowed) return;
+                      toggleRole(tag.id);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold border transition ${
+                      selected
+                        ? 'text-white border-transparent'
+                        : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                    } ${!allowed ? 'opacity-55 cursor-not-allowed' : ''}`}
+                    style={selected ? { backgroundColor: tag.color } : undefined}
+                  >
+                    {!allowed && <Lock size={10} />}
+                    {selected ? '✓ ' : '+ '}
+                    {tag.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">所属メモ（任意）</label>
+            <input
+              type="text"
+              maxLength={200}
+              placeholder="例: 勉強会企画サポート"
+              value={memo}
+              onChange={(e) => setMemo(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+            />
+          </div>
+
+          <div className="flex items-center justify-between pt-2 border-t border-slate-200">
+            {existing ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  await deleteMembership(existing.id);
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+              >
+                <Trash2 size={13} /> 所属を解除
+              </button>
+            ) : (
+              <div />
+            )}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700"
+              >
+                キャンセル
+              </button>
+              <button
+                type="submit"
+                data-testid="save-quick-membership-btn"
+                className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                {existing ? '更新する' : '所属を追加'}
               </button>
             </div>
           </div>

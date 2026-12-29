@@ -1,10 +1,13 @@
 import type {
   AccountInvitation,
+  AvailabilityStatus,
   EditorEmailRecord,
   EntityKind,
+  Group,
   Person,
   ProfileIconDoc,
   ProjectBundle,
+  TagItem,
   TestSandboxUser,
   UserProfile,
 } from '../types/domain';
@@ -175,6 +178,62 @@ export function canManageRelationship(
 }
 
 /**
+ * グループ（説明・リンク・アイコン・タグ）を編集できるか判定
+ * - プロジェクト管理者：全グループを編集可能
+ * - グループオーナー：自分の担当グループ（および大グループオーナーの場合は配下の小グループ）を編集可能
+ */
+export function canEditGroup(
+  actor: AuthActor,
+  group: Group,
+  bundle: ProjectBundle
+): boolean {
+  if (!actor.uid) return false;
+  const { isAdmin } = evaluateProjectAccess(actor, bundle);
+  if (isAdmin) return true;
+  if (Array.isArray(group.ownerUids) && group.ownerUids.includes(actor.uid)) {
+    return true;
+  }
+  if (group.kind === 'small' && group.parentGroupId) {
+    const parent = bundle.groups.find((g) => g.id === group.parentGroupId);
+    if (parent && Array.isArray(parent.ownerUids) && parent.ownerUids.includes(actor.uid)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * ログインメンバー限定のグループ外部リンク（Slack/Discord等）を閲覧できるか判定
+ */
+export function canViewMemberOnlyGroupLinks(actor: AuthActor): boolean {
+  return Boolean(actor.uid);
+}
+
+/**
+ * ロールタグを付与・解除できるか判定（保護ロールの勝手な自称防止）
+ * - adminOnly が false/未設定のロール：誰でも（編集可能な人物に対して）付与可能
+ * - adminOnly が true のロール：プロジェクト管理者、または対象グループのグループオーナーのみ付与可能
+ */
+export function canAssignRoleTag(
+  actor: AuthActor,
+  roleTag: TagItem,
+  bundle: ProjectBundle,
+  targetGroupId?: string | null
+): boolean {
+  if (!roleTag.adminOnly) return true;
+  if (!actor.uid) return false;
+  const { isAdmin } = evaluateProjectAccess(actor, bundle);
+  if (isAdmin) return true;
+  if (targetGroupId) {
+    const grp = bundle.groups.find((g) => g.id === targetGroupId);
+    if (grp && canEditGroup(actor, grp, bundle)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * 本人プロフィールの読み取りガード
  * - 公開プロフィールは誰でも閲覧可能
  * - 非公開プロフィールは所有者UID本人のみ閲覧可能（管理者でも不可）
@@ -309,6 +368,8 @@ export interface ResolvedPersonView {
   bio: string | null;
   links: UserProfile['links'];
   isProfilePublic: boolean;
+  currentChallenge: string;
+  availabilityStatus: AvailabilityStatus;
 }
 
 export function resolvePersonView(
@@ -333,6 +394,8 @@ export function resolvePersonView(
       bio: null,
       links: [],
       isProfilePublic: false,
+      currentChallenge: person.currentChallenge || '',
+      availabilityStatus: person.availabilityStatus || 'unset',
     };
   }
 
@@ -353,6 +416,8 @@ export function resolvePersonView(
       bio: isSelf ? '' : null,
       links: [],
       isProfilePublic: false,
+      currentChallenge: person.currentChallenge || '',
+      availabilityStatus: person.availabilityStatus || 'unset',
     };
   }
 
@@ -372,6 +437,8 @@ export function resolvePersonView(
       bio: null,
       links: [],
       isProfilePublic: false,
+      currentChallenge: person.currentChallenge || '',
+      availabilityStatus: person.availabilityStatus || 'unset',
     };
   }
 
@@ -391,5 +458,10 @@ export function resolvePersonView(
     bio: profile.bio,
     links: profile.links,
     isProfilePublic: profile.isPublic,
+    currentChallenge: profile.currentChallenge || person.currentChallenge || '',
+    availabilityStatus:
+      (profile.availabilityStatus && profile.availabilityStatus !== 'unset'
+        ? profile.availabilityStatus
+        : person.availabilityStatus) || 'unset',
   };
 }

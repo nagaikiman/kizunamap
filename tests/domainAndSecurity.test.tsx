@@ -18,8 +18,10 @@ import {
 import {
   analyzeGroupDeletionImpact,
   calculateGroupMemberCounts,
+  formatGroupHierarchyName,
   validateAndAnalyzeGroupParentChange,
 } from '../src/utils/groupRules';
+import { rectsOverlap, resolveRectPushoutCollisions } from '../src/utils/layoutEngine';
 import {
   estimateDataUrlByteSize,
   MAX_ALLOWED_ICON_BYTES,
@@ -32,8 +34,11 @@ import {
   assertCanUnlinkAccount,
   assertCanUpdateProfileIcon,
   assertCanUpdateUserProfile,
+  canAssignRoleTag,
   canDeletePersonCard,
+  canEditGroup,
   canReadUserProfile,
+  canViewMemberOnlyGroupLinks,
   evaluateProjectAccess,
   resolvePersonView,
 } from '../src/utils/securityGuards';
@@ -46,6 +51,10 @@ import {
   exportProjectBundleToYaml,
   parseAndValidateYamlBackup,
 } from '../src/utils/yamlBackup';
+import {
+  buildGoogleCalendarEmbedUrl,
+  normalizeGoogleCalendarId,
+} from '../src/utils/googleCalendar';
 
 describe('KizunaMap ドメインロジック・権限・セキュリティ単体および結合テスト', () => {
   beforeEach(() => {
@@ -426,5 +435,113 @@ describe('KizunaMap ドメインロジック・権限・セキュリティ単体
     await waitFor(() => {
       expect(screen.queryByTestId(`revoke-admin-btn-${DEMO_SELF_PRIVATE_UID}`)).toBeNull();
     });
+  });
+
+  it('12. 階層グループ表記・枠リサイズ自動押し出し・グループオーナー・保護ロール・プライベートメモが正しく動作すること', () => {
+    const projects = createInitialDemoProjects();
+    const bundle = projects[DEMO_PROJECT_ID];
+
+    // (1) 階層グループ表記: 大グループ ＞ 小グループ（通常表示＆略称優先表示）
+    expect(formatGroupHierarchyName('grp_large_product', bundle.groups)).toBe('プロダクト開発本部');
+    expect(formatGroupHierarchyName('grp_small_fe', bundle.groups)).toBe(
+      'プロダクト開発本部 ＞ フロントエンド班'
+    );
+    expect(
+      formatGroupHierarchyName('grp_small_fe', bundle.groups, { preferShortName: true })
+    ).toBe('開発本部 ＞ FE班');
+    expect(
+      formatGroupHierarchyName('grp_large_product', bundle.groups, { preferShortName: true })
+    ).toBe('開発本部');
+
+    // (1b) 人と人との公開関係線は撤廃されていること
+    expect(
+      bundle.relationships.some((r) => r.sourceKind === 'person' && r.targetKind === 'person')
+    ).toBe(false);
+
+    // (2) 枠かぶらせ攻撃対策: 枠を伸ばして他ノードと重なったら外側へ押し出され、重なりが解消されること
+    const rects = [
+      { key: 'group:A', x: 40, y: 40, width: 600, height: 300 }, // 伸ばした枠
+      { key: 'group:B', x: 400, y: 60, width: 300, height: 240 }, // 重なってしまう隣グループ
+      { key: 'unaffiliated:U1', x: 200, y: 200, width: 190, height: 80 }, // 重なってしまう未所属ユーザー
+    ];
+    const pushUpdates = resolveRectPushoutCollisions(rects, 'group:A', { gap: 24 });
+    expect(pushUpdates['group:B']).toBeDefined();
+    expect(pushUpdates['unaffiliated:U1']).toBeDefined();
+    const resolvedRects = rects.map((r) =>
+      pushUpdates[r.key] ? { ...r, x: pushUpdates[r.key].x, y: pushUpdates[r.key].y } : r
+    );
+    expect(rectsOverlap(resolvedRects[0], resolvedRects[1], 20)).toBe(false);
+    expect(rectsOverlap(resolvedRects[0], resolvedRects[2], 20)).toBe(false);
+
+    // (3) グループオーナー権限 & ログイン限定リンク閲覧制御
+    const suzukiActor = {
+      uid: DEMO_SELF_PUBLIC_UID,
+      email: 'suzuki.dev@example.com',
+      emailVerified: true,
+    };
+    const takahashiActor = {
+      uid: DEMO_SELF_PRIVATE_UID,
+      email: 'takahashi.qa@example.com',
+      emailVerified: true,
+    };
+    const anonActor = { uid: null, email: null, emailVerified: false };
+
+    const feGroup = bundle.groups.find((g) => g.id === 'grp_small_fe')!;
+    const uxGroup = bundle.groups.find((g) => g.id === 'grp_small_ux')!;
+    expect(canEditGroup(suzukiActor, feGroup, bundle)).toBe(true); // グループオーナーなので編集可
+    expect(canEditGroup(suzukiActor, uxGroup, bundle)).toBe(false); // 担当外グループは編集不可
+    expect(canEditGroup(takahashiActor, feGroup, bundle)).toBe(false);
+    expect(canViewMemberOnlyGroupLinks(suzukiActor)).toBe(true);
+    expect(canViewMemberOnlyGroupLinks(anonActor)).toBe(false);
+
+    // (4) 保護ロール（adminOnly）の勝手な自称防止
+    const protectedRole = bundle.project.roleTags.find((t) => t.id === 'role_mgr')!;
+    const normalRole = bundle.project.roleTags.find((t) => t.id === 'role_lead')!;
+    expect(canAssignRoleTag(takahashiActor, protectedRole, bundle, 'grp_small_fe')).toBe(false);
+    expect(canAssignRoleTag(takahashiActor, normalRole, bundle, 'grp_small_fe')).toBe(true);
+    // グループオーナーは担当グループ内でのみ保護ロールを付与可能
+    expect(canAssignRoleTag(suzukiActor, protectedRole, bundle, 'grp_small_fe')).toBe(true);
+    expect(canAssignRoleTag(suzukiActor, protectedRole, bundle, 'grp_small_ux')).toBe(false);
+  });
+
+  it('13. グループ公開GoogleカレンダーIDの正規化・統合URL生成・グループカレンダー画面表示が正しく動作すること', async () => {
+    const sampleId =
+      'b249b9882241a5f0d2da5794240b4644ed088b444e97284a242cf57e2a00572d@group.calendar.google.com';
+
+    // 直接ID・埋め込みURL・iframeタグのいずれからも正しく抽出できること
+    expect(normalizeGoogleCalendarId(sampleId)).toEqual({ valid: true, calendarId: sampleId });
+    expect(
+      normalizeGoogleCalendarId(
+        `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(sampleId)}&ctz=Asia%2FTokyo`
+      )
+    ).toEqual({ valid: true, calendarId: sampleId });
+    expect(
+      normalizeGoogleCalendarId(
+        `<iframe src="https://calendar.google.com/calendar/embed?src=${encodeURIComponent(sampleId)}&amp;ctz=Asia%2FTokyo"></iframe>`
+      )
+    ).toEqual({ valid: true, calendarId: sampleId });
+
+    // Googleカレンダー以外の不正URLやスクリプト混入は拒否されること
+    expect(normalizeGoogleCalendarId('https://evil.example.com/?src=a@b.com').valid).toBe(false);
+    expect(normalizeGoogleCalendarId('javascript:alert(1)').valid).toBe(false);
+
+    // 複数グループの公開カレンダーをグループカラー付きで1枚のURLに統合できること
+    const embedUrl = buildGoogleCalendarEmbedUrl([
+      { calendarId: sampleId, color: '#2563eb' },
+      { calendarId: 'ja.japanese#holiday@group.calendar.google.com', color: '#059669' },
+    ]);
+    expect(embedUrl).toContain('https://calendar.google.com/calendar/embed?');
+    expect(embedUrl).toContain(encodeURIComponent(sampleId));
+    expect(embedUrl).toContain(encodeURIComponent('#2563eb'));
+    expect(embedUrl).toContain('ctz=Asia%2FTokyo');
+
+    // UI結合テスト：「グループカレンダー」切替でGoogleカレンダー埋め込みビューが表示されること
+    render(<App />);
+    fireEvent.click(screen.getByTestId('viewmode-calendar'));
+    const calendarView = await screen.findByTestId('group-calendar-view');
+    expect(calendarView).toBeInTheDocument();
+    const iframe = calendarView.querySelector('iframe');
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute('src')).toContain(encodeURIComponent(sampleId));
   });
 });

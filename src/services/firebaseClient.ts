@@ -23,7 +23,7 @@ export interface FirebaseEnvConfig {
 
 export function getFirebaseEnvConfig(): FirebaseEnvConfig | null {
   const env = import.meta.env as Record<string, string | undefined>;
-  if (env.MODE === 'test') {
+  if (env.MODE === 'test' || env.MODE === 'demo' || env.VITE_DEMO_MODE === 'true') {
     return null;
   }
   const apiKey = (

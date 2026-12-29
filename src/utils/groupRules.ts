@@ -228,3 +228,65 @@ export function validateAndAnalyzeGroupParentChange(
 
   return { valid: true, warnings };
 }
+
+/**
+ * グループの階層表示名を返す
+ * - 大グループ: 「大グループ名」（preferShortName時は略称があれば略称）
+ * - 小グループ: 「大グループ名 ＞ 小グループ名」（preferShortName時は略称優先）
+ */
+export function formatGroupHierarchyName(
+  groupOrId: Group | string | null | undefined,
+  allGroups: Group[],
+  options?: { preferShortName?: boolean }
+): string {
+  if (!groupOrId) return '';
+  const group =
+    typeof groupOrId === 'string'
+      ? allGroups.find((g) => g.id === groupOrId)
+      : groupOrId;
+  if (!group) return '';
+  const useShort = Boolean(options?.preferShortName);
+  const selfLabel = useShort && group.shortName?.trim() ? group.shortName.trim() : group.name;
+  if (group.kind === 'small' && group.parentGroupId) {
+    const parent = allGroups.find((g) => g.id === group.parentGroupId);
+    if (parent) {
+      const parentLabel =
+        useShort && parent.shortName?.trim() ? parent.shortName.trim() : parent.name;
+      return `${parentLabel} ＞ ${selfLabel}`;
+    }
+  }
+  return selfLabel;
+}
+
+/**
+ * グループ一覧を「大グループ → 配下の小グループ」の階層順でソートして返す
+ */
+export function sortGroupsHierarchically(allGroups: Group[]): Group[] {
+  const largeGroups = allGroups
+    .filter((g) => g.kind === 'large')
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name, 'ja'));
+  const smallByParent = new Map<string, Group[]>();
+  const orphanSmalls: Group[] = [];
+
+  for (const g of allGroups) {
+    if (g.kind !== 'small') continue;
+    if (g.parentGroupId) {
+      const list = smallByParent.get(g.parentGroupId) ?? [];
+      list.push(g);
+      smallByParent.set(g.parentGroupId, list);
+    } else {
+      orphanSmalls.push(g);
+    }
+  }
+
+  const ordered: Group[] = [];
+  for (const lg of largeGroups) {
+    ordered.push(lg);
+    const children = (smallByParent.get(lg.id) ?? []).sort(
+      (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name, 'ja')
+    );
+    ordered.push(...children);
+  }
+  ordered.push(...orphanSmalls);
+  return ordered;
+}

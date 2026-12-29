@@ -15,6 +15,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { toPng } from 'html-to-image';
 import {
+  Calendar,
   Camera,
   Copy,
   Filter,
@@ -39,12 +40,19 @@ import type {
   HandleSide,
   NodeDisplayStyle,
 } from '../../types/domain';
-import { calculateGroupMemberCounts } from '../../utils/groupRules';
+import {
+  calculateGroupMemberCounts,
+  formatGroupHierarchyName,
+  sortGroupsHierarchically,
+} from '../../utils/groupRules';
 import {
   computeAutoLayoutPositions,
   computeNestedGroupLayout,
+  resolveRectPushoutCollisions,
+  type LayoutRect,
 } from '../../utils/layoutEngine';
 import {
+  canEditPersonCard,
   canManageRelationship,
   resolvePersonView,
 } from '../../utils/securityGuards';
@@ -54,6 +62,7 @@ import {
   ScopedPersonFlowNode,
 } from './CustomNodes';
 import { SmartRelationshipEdge } from './SmartRelationshipEdge';
+import { GroupCalendarView } from './GroupCalendarView';
 
 const nodeTypes = {
   personNode: PersonFlowNode,
@@ -130,11 +139,28 @@ function resolveBestHandles(
   };
 }
 
+function formatPrivateNoteEdgeLabel(note: { memo: string; tags: string[] }): string {
+  const raw = note.memo.trim() || (note.tags[0] ? `#${note.tags[0]}` : '自分メモ');
+  const chars = Array.from(raw);
+  const head = chars.length > 10 ? `${chars.slice(0, 10).join('')}…` : raw;
+  return `🔒 ${head}`;
+}
+
 interface CorrelationCanvasProps {
   selectedEntityKey: string | null; // "person:{id}" | "group:{id}" | "rel:{id}"
   onSelectEntityKey: (key: string | null) => void;
   onOpenPersonProfile: (personId: string) => void;
+  onOpenPrivateNoteEditor: (
+    targetPersonId: string,
+    handles?: { sourceHandle?: HandleSide | null; targetHandle?: HandleSide | null }
+  ) => void;
+  onOpenMembershipQuickEditor: (
+    membershipId: string | null,
+    personId: string,
+    groupId: string
+  ) => void;
   onOpenGroupDetail: (groupId: string) => void;
+  onOpenGroupEditor?: (groupId: string) => void;
   onOpenRelationshipEditor: (
     relId?: string | null,
     src?: { kind: EntityKind; id: string },
@@ -149,7 +175,10 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
   selectedEntityKey,
   onSelectEntityKey,
   onOpenPersonProfile,
+  onOpenPrivateNoteEditor,
+  onOpenMembershipQuickEditor,
   onOpenGroupDetail,
+  onOpenGroupEditor,
   onOpenRelationshipEditor,
   searchQuery,
 }) => {
@@ -161,6 +190,8 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     permissions,
     userProfiles,
     profileIcons,
+    myPrivateNotes,
+    savePrivatePersonNote,
     createDiagram,
     duplicateDiagram,
     updateDiagram,
@@ -206,19 +237,216 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     );
   }, [currentBundle]);
 
-  // グループ枠のサイズ変更（選択して上下左右の枠・四隅をドラッグ）。サイズは "size:group:{id}" キーに幅=x・高さ=y で保存
+  // 枠リサイズ中のリアルタイム押し出しオーバーライド（枠かぶらせ攻撃対策）
+  const [liveResizeOverrides, setLiveResizeOverrides] = useState<Record<
+    string,
+    { x: number; y: number }
+  > | null>(null);
+
+  // グループ枠のサイズ変更＆周囲ノードの自動押し出し計算（枠かぶらせ攻撃・未所属ユーザー重なり対策）
+  const computeResizePushoutUpdates = useCallback(
+    (
+      groupId: string,
+      box: { x: number; y: number; width: number; height: number }
+    ): Record<string, { x: number; y: number }> => {
+      if (!activeDiagram || !currentBundle) return {};
+      const targetGroup = currentBundle.groups.find((g) => g.id === groupId);
+      if (!targetGroup) return {};
+
+      const basePositions = activeDiagram.nodePositions;
+      const viewMode = activeDiagram.viewMode === 'groups' ? 'groups' : 'mixed';
+      const nestedPlan = computeNestedGroupLayout(
+        viewMode,
+        currentBundle.groups,
+        currentBundle.people,
+        currentBundle.memberships,
+        activeDiagram.collapsedGroupIds
+      );
+
+      const clampedW = Math.max(150, Math.min(2600, Math.round(box.width)));
+      const clampedH = Math.max(80, Math.min(2000, Math.round(box.height)));
+      const nextX = Math.round(box.x);
+      const nextY = Math.round(box.y);
+
+      const updates: Record<string, { x: number; y: number }> = {
+        [`group:${groupId}`]: {
+          x: targetGroup.kind === 'small' ? Math.max(16, nextX) : nextX,
+          y: targetGroup.kind === 'small' ? Math.max(46, nextY) : nextY,
+        },
+        [`size:group:${groupId}`]: { x: clampedW, y: clampedH },
+      };
+
+      const largeGroups = currentBundle.groups.filter((g) => g.kind === 'large');
+      const smallGroups = currentBundle.groups.filter((g) => g.kind === 'small');
+
+      // 小グループのリサイズ：同親内の兄弟小グループ＆親直下メンバーを外側へ押し出し、親枠も必要に応じて自動拡張
+      if (targetGroup.kind === 'small' && targetGroup.parentGroupId) {
+        const parentId = targetGroup.parentGroupId;
+        const siblingSmalls = smallGroups.filter((sg) => sg.parentGroupId === parentId);
+        const parentDirectMems = currentBundle.memberships.filter((m) => m.groupId === parentId);
+
+        const innerRects: LayoutRect[] = [];
+        for (const sg of siblingSmalls) {
+          const baseBox = nestedPlan.smallGroupBoxes[sg.id] || {
+            width: 240,
+            height: 150,
+            defaultRelativePos: { x: 24, y: 56 },
+          };
+          if (sg.id === groupId) {
+            innerRects.push({
+              key: `group:${sg.id}`,
+              x: Math.max(16, nextX),
+              y: Math.max(46, nextY),
+              width: clampedW,
+              height: clampedH,
+            });
+          } else {
+            const p = basePositions[`group:${sg.id}`] || baseBox.defaultRelativePos;
+            const sz = basePositions[`size:group:${sg.id}`];
+            innerRects.push({
+              key: `group:${sg.id}`,
+              x: Math.max(16, p.x),
+              y: Math.max(46, p.y),
+              width: sz?.x ?? baseBox.width,
+              height: sz?.y ?? baseBox.height,
+            });
+          }
+        }
+        if (viewMode === 'mixed') {
+          for (const m of parentDirectMems) {
+            const mKey = `mem:${m.id}`;
+            const p = basePositions[mKey] || nestedPlan.membershipRelativePositions[mKey] || { x: 28, y: 56 };
+            innerRects.push({
+              key: mKey,
+              x: Math.max(16, p.x),
+              y: Math.max(46, p.y),
+              width: 204,
+              height: 108,
+            });
+          }
+        }
+
+        const innerPush = resolveRectPushoutCollisions(innerRects, `group:${groupId}`, {
+          gap: 20,
+          minX: 16,
+          minY: 46,
+        });
+        Object.assign(updates, innerPush);
+
+        // 押し出し後に親大グループの必要サイズを算出し、他の大グループ・未所属ユーザーとも重ならないよう押し出す
+        let reqParentW =
+          basePositions[`size:group:${parentId}`]?.x ??
+          nestedPlan.largeGroupBoxes[parentId]?.width ??
+          420;
+        let reqParentH =
+          basePositions[`size:group:${parentId}`]?.y ??
+          nestedPlan.largeGroupBoxes[parentId]?.height ??
+          320;
+        for (const r of innerRects) {
+          const pos = updates[r.key] || { x: r.x, y: r.y };
+          reqParentW = Math.max(reqParentW, pos.x + r.width + 24);
+          reqParentH = Math.max(reqParentH, pos.y + r.height + 24);
+        }
+        updates[`size:group:${parentId}`] = { x: Math.round(reqParentW), y: Math.round(reqParentH) };
+
+        const outerRects: LayoutRect[] = [];
+        for (const lg of largeGroups) {
+          const baseBox = nestedPlan.largeGroupBoxes[lg.id] || {
+            width: 420,
+            height: 320,
+            defaultRelativePos: { x: 40, y: 40 },
+          };
+          const p = basePositions[`group:${lg.id}`] || baseBox.defaultRelativePos;
+          const sz =
+            lg.id === parentId
+              ? { x: reqParentW, y: reqParentH }
+              : basePositions[`size:group:${lg.id}`] || { x: baseBox.width, y: baseBox.height };
+          outerRects.push({
+            key: `group:${lg.id}`,
+            x: p.x,
+            y: p.y,
+            width: sz.x,
+            height: sz.y,
+          });
+        }
+        const affiliatedIds = new Set(currentBundle.memberships.map((m) => m.personId));
+        for (const per of currentBundle.people) {
+          if (affiliatedIds.has(per.id)) continue;
+          const uKey = `unaffiliated:${per.id}`;
+          const p = basePositions[uKey] || nestedPlan.unaffiliatedPositions[uKey] || { x: 80, y: 520 };
+          outerRects.push({ key: uKey, x: p.x, y: p.y, width: 196, height: 86 });
+        }
+        const outerPush = resolveRectPushoutCollisions(outerRects, `group:${parentId}`, {
+          gap: 28,
+        });
+        Object.assign(updates, outerPush);
+        return updates;
+      }
+
+      // 大グループのリサイズ：他の大グループおよび未所属ユーザーを重ならないよう外側へ押し出す
+      const outerRects: LayoutRect[] = [];
+      for (const lg of largeGroups) {
+        const baseBox = nestedPlan.largeGroupBoxes[lg.id] || {
+          width: 420,
+          height: 320,
+          defaultRelativePos: { x: 40, y: 40 },
+        };
+        if (lg.id === groupId) {
+          outerRects.push({
+            key: `group:${lg.id}`,
+            x: nextX,
+            y: nextY,
+            width: clampedW,
+            height: clampedH,
+          });
+        } else {
+          const p = basePositions[`group:${lg.id}`] || baseBox.defaultRelativePos;
+          const sz = basePositions[`size:group:${lg.id}`];
+          outerRects.push({
+            key: `group:${lg.id}`,
+            x: p.x,
+            y: p.y,
+            width: sz?.x ?? baseBox.width,
+            height: sz?.y ?? baseBox.height,
+          });
+        }
+      }
+      const affiliatedIds = new Set(currentBundle.memberships.map((m) => m.personId));
+      for (const per of currentBundle.people) {
+        if (affiliatedIds.has(per.id)) continue;
+        const uKey = `unaffiliated:${per.id}`;
+        const p = basePositions[uKey] || nestedPlan.unaffiliatedPositions[uKey] || { x: 80, y: 520 };
+        outerRects.push({ key: uKey, x: p.x, y: p.y, width: 196, height: 86 });
+      }
+
+      const outerPush = resolveRectPushoutCollisions(outerRects, `group:${groupId}`, {
+        gap: 28,
+      });
+      Object.assign(updates, outerPush);
+      return updates;
+    },
+    [activeDiagram, currentBundle]
+  );
+
+  const handleResizingGroup = useCallback(
+    (groupId: string, box: { x: number; y: number; width: number; height: number }) => {
+      if (!activeDiagram || !permissions.isEditor) return;
+      const updates = computeResizePushoutUpdates(groupId, box);
+      setLiveResizeOverrides(updates);
+    },
+    [activeDiagram, computeResizePushoutUpdates, permissions.isEditor]
+  );
+
   const handleResizeGroup = useCallback(
     (groupId: string, box: { x: number; y: number; width: number; height: number }) => {
       if (!activeDiagram || !permissions.isEditor) return;
-      void updateMultipleNodePositions(activeDiagram.id, {
-        [`group:${groupId}`]: { x: Math.round(box.x), y: Math.round(box.y) },
-        [`size:group:${groupId}`]: {
-          x: Math.round(box.width),
-          y: Math.round(box.height),
-        },
-      });
+      const updates = computeResizePushoutUpdates(groupId, box);
+      setLiveResizeOverrides(null);
+      if (Object.keys(updates).length > 0) {
+        void updateMultipleNodePositions(activeDiagram.id, updates);
+      }
     },
-    [activeDiagram, permissions.isEditor, updateMultipleNodePositions]
+    [activeDiagram, computeResizePushoutUpdates, permissions.isEditor, updateMultipleNodePositions]
   );
 
   // 選択対象に関連するエンティティの算出
@@ -298,6 +526,9 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     const bundle = currentBundle;
 
     const viewMode = activeDiagram.viewMode;
+    if (viewMode === 'calendar') {
+      return { computedNodes: [] as Node[], computedEdges: [] as Edge[] };
+    }
     const nodeStyle = activeDiagram.nodeStyle;
     const collapsedSet = new Set(activeDiagram.collapsedGroupIds);
     const fc = activeDiagram.filterConfig;
@@ -312,13 +543,19 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     const hasFocusedGroup = focusedGroupIds.size > 0;
     const roleSel = new Set(fc?.selectedRoleIds ?? []);
     const skillSel = new Set(fc?.selectedSkillIds ?? []);
+    const interestSel = new Set(fc?.selectedInterestIds ?? []);
     const relTagSel = new Set(fc?.selectedRelationTagIds ?? []);
+    const myPersonForNotes = bundle.people.find((p) => actor.uid && p.linkedUid === actor.uid) || null;
+    const effectivePositions = liveResizeOverrides
+      ? { ...activeDiagram.nodePositions, ...liveResizeOverrides }
+      : activeDiagram.nodePositions;
     const relPassesTag = (rel: { tagIds: string[] }): boolean =>
       relTagSel.size === 0 || rel.tagIds.some((t) => relTagSel.has(t));
     const personPassesAttr = (person: {
       id: string;
       globalRoleIds: string[];
       skillIds: string[];
+      interestIds?: string[];
     }): boolean => {
       if (roleSel.size > 0) {
         const roleIds = new Set<string>(person.globalRoleIds);
@@ -328,6 +565,9 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
         if (![...roleIds].some((r) => roleSel.has(r))) return false;
       }
       if (skillSel.size > 0 && !person.skillIds.some((s) => skillSel.has(s))) return false;
+      if (interestSel.size > 0 && !(person.interestIds ?? []).some((i) => interestSel.has(i))) {
+        return false;
+      }
       if (relTagSel.size > 0) {
         const linked = bundle.relationships.some(
           (r) =>
@@ -366,7 +606,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
 
       for (const mem of currentBundle.memberships) {
         const memKey = `mem:${mem.id}`;
-        const saved = activeDiagram.nodePositions[memKey];
+        const saved = effectivePositions[memKey];
         const fallback = nestedPlan.membershipRelativePositions[memKey] || { x: 28, y: 56 };
         resolvedMemPos[mem.id] = {
           x: Math.max(16, saved?.x ?? fallback.x),
@@ -382,20 +622,20 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
           height: 150,
           defaultRelativePos: { x: 24, y: 56 },
         };
-        const savedSgPos = activeDiagram.nodePositions[`group:${sg.id}`];
+        const savedSgPos = effectivePositions[`group:${sg.id}`];
         const relX = Math.max(16, savedSgPos?.x ?? baseBox.defaultRelativePos.x);
         const relY = Math.max(46, savedSgPos?.y ?? baseBox.defaultRelativePos.y);
 
-        let w = activeDiagram.nodePositions[`size:group:${sg.id}`]?.x ?? baseBox.width;
-        let h = activeDiagram.nodePositions[`size:group:${sg.id}`]?.y ?? baseBox.height;
+        let w = effectivePositions[`size:group:${sg.id}`]?.x ?? baseBox.width;
+        let h = effectivePositions[`size:group:${sg.id}`]?.y ?? baseBox.height;
 
         if (viewMode === 'mixed') {
           const sgMems = currentBundle.memberships.filter((m) => m.groupId === sg.id);
           for (const m of sgMems) {
             const mp = resolvedMemPos[m.id];
             if (mp) {
-              w = Math.max(w, mp.x + 206);
-              h = Math.max(h, mp.y + 84);
+              w = Math.max(w, mp.x + 214);
+              h = Math.max(h, mp.y + 114);
             }
           }
         }
@@ -418,10 +658,10 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
           height: 320,
           defaultRelativePos: { x: 40, y: 40 },
         };
-        const pos = activeDiagram.nodePositions[`group:${lg.id}`] || baseBox.defaultRelativePos;
+        const pos = effectivePositions[`group:${lg.id}`] || baseBox.defaultRelativePos;
 
-        let lgWidth = activeDiagram.nodePositions[`size:group:${lg.id}`]?.x ?? baseBox.width;
-        let lgHeight = activeDiagram.nodePositions[`size:group:${lg.id}`]?.y ?? baseBox.height;
+        let lgWidth = effectivePositions[`size:group:${lg.id}`]?.x ?? baseBox.width;
+        let lgHeight = effectivePositions[`size:group:${lg.id}`]?.y ?? baseBox.height;
 
         if (!collapsedSet.has(lg.id)) {
           for (const sg of smallGroups.filter((s) => s.parentGroupId === lg.id)) {
@@ -437,8 +677,8 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
           for (const m of currentBundle.memberships.filter((mem) => mem.groupId === lg.id)) {
             const mp = resolvedMemPos[m.id];
             if (mp) {
-              lgWidth = Math.max(lgWidth, mp.x + 212);
-              lgHeight = Math.max(lgHeight, mp.y + 88);
+              lgWidth = Math.max(lgWidth, mp.x + 220);
+              lgHeight = Math.max(lgHeight, mp.y + 116);
             }
           }
         }
@@ -495,6 +735,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
             hasChildren,
             showHandles,
             canResize: permissions.isEditor && interactionMode === 'move',
+            onResizingGroup: handleResizingGroup,
             onResizeGroup: handleResizeGroup,
             isDropTarget: dragHoverGroupId === lg.id && !dragIsCopyMode,
             isCopyDropTarget: dragHoverGroupId === lg.id && dragIsCopyMode,
@@ -582,6 +823,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
             hasChildren: false,
             showHandles,
             canResize: permissions.isEditor && interactionMode === 'move',
+            onResizingGroup: handleResizingGroup,
             onResizeGroup: handleResizeGroup,
             isDropTarget: dragHoverGroupId === sg.id && !dragIsCopyMode,
             isCopyDropTarget: dragHoverGroupId === sg.id && dragIsCopyMode,
@@ -684,7 +926,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
 
           const unKey = `unaffiliated:${person.id}`;
           const pos =
-            activeDiagram.nodePositions[unKey] ||
+            effectivePositions[unKey] ||
             nestedPlan.unaffiliatedPositions[unKey] || { x: 80, y: 520 };
 
           const resolved = resolvePersonView(
@@ -755,6 +997,10 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
 
         for (const rel of currentBundle.relationships) {
           if (!relPassesTag(rel)) continue;
+          // 人と人との公開関係線は完全撤廃
+          if (rel.sourceKind === 'person' && rel.targetKind === 'person') {
+            continue;
+          }
           const srcNodeIds =
             rel.sourceKind === 'group'
               ? renderedNodeIdSet.has(`group:${rel.sourceId}`)
@@ -874,6 +1120,59 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
                 : undefined,
             },
           });
+        }
+
+        // 自分用プライベートメモ連動の片方向矢印（初期画面の矢印表示ON時も自分→相手で描画）
+        if (myPersonForNotes) {
+          const mySrcIds = personToRenderedNodeIds.get(myPersonForNotes.id) || [];
+          if (mySrcIds.length > 0) {
+            for (const [targetPersonId, note] of Object.entries(myPrivateNotes)) {
+              if (targetPersonId === myPersonForNotes.id) continue;
+              const tgtIds = personToRenderedNodeIds.get(targetPersonId) || [];
+              if (tgtIds.length === 0) continue;
+              const sNodeId = mySrcIds[0];
+              const tNodeId = tgtIds[0];
+              const edgeId = `privnote:${targetPersonId}`;
+              const isEdgeSelected = selectedEntityKey === edgeId;
+              const isEdgeHighlighted =
+                isEdgeSelected ||
+                selectedEntityKey === `person:${myPersonForNotes.id}` ||
+                selectedEntityKey === `person:${targetPersonId}`;
+              const handles = resolveBestHandles(
+                sNodeId,
+                tNodeId,
+                note.sourceHandle,
+                note.targetHandle,
+                nodes
+              );
+              edges.push({
+                id: `${edgeId}__${sNodeId}__${tNodeId}`,
+                source: sNodeId,
+                target: tNodeId,
+                sourceHandle: handles.sourceHandle,
+                targetHandle: handles.targetHandle,
+                type: 'smartRelation',
+                reconnectable: isEdgeSelected,
+                zIndex: isEdgeHighlighted ? 40 : 22,
+                markerEnd: { type: MarkerType.ArrowClosed, color: '#7c3aed', width: 18, height: 18 },
+                data: {
+                  relationshipId: edgeId,
+                  label: formatPrivateNoteEdgeLabel(note),
+                  direction: 'forward',
+                  color: '#7c3aed',
+                  lineStyle: 'solid',
+                  pairIndex: 0,
+                  pairTotal: 1,
+                  edgeTier: 'person',
+                  isHighlighted: isEdgeHighlighted,
+                  isSelected: isEdgeSelected,
+                  canReconnect: true,
+                  onFocusRelationship: () => onSelectEntityKey(edgeId),
+                  onOpenRelationship: () => onOpenPrivateNoteEditor(targetPersonId),
+                },
+              });
+            }
+          }
         }
       } else if (viewMode === 'groups' && showArrowsInGroups) {
         const groupRels = currentBundle.relationships.filter(
@@ -1025,7 +1324,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
             .filter((t): t is NonNullable<typeof t> => Boolean(t));
           return {
             groupId: grp.id,
-            groupName: grp.name,
+            groupName: formatGroupHierarchyName(grp, currentBundle.groups, { preferShortName: true }),
             groupColor: grp.color,
             roles,
           };
@@ -1071,81 +1370,157 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
       });
     });
 
-    // 人物間の関係線（矢印表示ONのとき表示、デフォルトON）
-    if (activeDiagram.filterConfig?.showRelationships !== false) {
-      const personRels = currentBundle.relationships.filter(
-        (r) =>
-          r.sourceKind === 'person' &&
-          r.targetKind === 'person' &&
-          relPassesTag(r) &&
-          visiblePersonKeys.has(`person:${r.sourceId}`) &&
-          visiblePersonKeys.has(`person:${r.targetId}`)
-      );
+    // グループ所属をエッジ線として可視化＆編集可能にするモード（peopleモードの「グループ所属線：ON」時）
+    const showPersonGroupEdges = Boolean(activeDiagram.filterConfig?.showPersonGroupEdges);
+    if (showPersonGroupEdges) {
+      // 全グループを上部に配置し、メンバー0人のグループにも「つなぐ」で所属追加できるようにする
+      const orderedGroups = sortGroupsHierarchically(currentBundle.groups).filter((g) => {
+        if (!hasFocusedGroup) return true;
+        return focusedGroupIds.has(g.id) || (g.parentGroupId ? focusedGroupIds.has(g.parentGroupId) : false);
+      });
+      const visibleGroupIds = new Set(orderedGroups.map((g) => g.id));
 
-      const pairCounts = new Map<string, number>();
-      for (const r of personRels) {
-        const pk = [`person:${r.sourceId}`, `person:${r.targetId}`].sort().join('--');
-        pairCounts.set(pk, (pairCounts.get(pk) || 0) + 1);
-      }
+      orderedGroups.forEach((grp, gIdx) => {
+        const gNodeKey = `people_grp:${grp.id}`;
+        const pos = activeDiagram.nodePositions[gNodeKey] || {
+          x: 60 + (gIdx % 4) * 300,
+          y: -140 - Math.floor(gIdx / 4) * 110,
+        };
+        const iconDoc = grp.iconId ? currentBundle.projectIcons[grp.iconId] : null;
+        const cnt = groupMemberCounts[grp.id] || { directCount: 0, totalCount: 0 };
+        nodes.push({
+          id: gNodeKey,
+          type: 'groupNode',
+          position: pos,
+          zIndex: selectedEntityKey === `group:${grp.id}` ? 25 : 15,
+          draggable: permissions.isEditor && interactionMode === 'move',
+          style: { width: 260, height: 64 },
+          data: {
+            group: {
+              ...grp,
+              name: formatGroupHierarchyName(grp, currentBundle.groups, { preferShortName: true }),
+            },
+            iconDataUrl: iconDoc?.dataUrl ?? null,
+            directCount: cnt.directCount,
+            totalCount: cnt.totalCount,
+            viewMode: 'mixed',
+            isCollapsed: false,
+            hasChildren: false,
+            embeddedMembers: [],
+            showHandles,
+            canResize: false,
+            isDropTarget: false,
+            isCopyDropTarget: false,
+            isHighlighted: selectedEntityKey === `group:${grp.id}`,
+            isDimmed:
+              Boolean(selectedEntityKey) && !connectedEntityKeys.has(`group:${grp.id}`),
+            onFocusGroup: (gid: string) => onSelectEntityKey(`group:${gid}`),
+            onOpenGroup: (gid: string) => {
+              onSelectEntityKey(`group:${gid}`);
+              onOpenGroupDetail(gid);
+            },
+            onToggleCollapse: () => {},
+            onFocusPerson: (pid: string) => onSelectEntityKey(`person:${pid}`),
+            onOpenPerson: (pid: string) => onOpenPersonProfile(pid),
+          },
+        });
+      });
 
-      const pairIdxTracker = new Map<string, number>();
-      for (const rel of personRels) {
-        const sKey = `person:${rel.sourceId}`;
-        const tKey = `person:${rel.targetId}`;
-        const pk = [sKey, tKey].sort().join('--');
-        const pairIndex = pairIdxTracker.get(pk) || 0;
-        pairIdxTracker.set(pk, pairIndex + 1);
-        const pairTotal = pairCounts.get(pk) || 1;
-        const isEdgeSelected = selectedEntityKey === `rel:${rel.id}`;
+      for (const m of currentBundle.memberships) {
+        const sKey = `person:${m.personId}`;
+        const tKey = `people_grp:${m.groupId}`;
+        if (!visiblePersonKeys.has(sKey) || !visibleGroupIds.has(m.groupId)) continue;
+        const grp = currentBundle.groups.find((g) => g.id === m.groupId);
+        const person = currentBundle.people.find((p) => p.id === m.personId);
+        if (!grp || !person) continue;
+        const roleLabels = m.roleIds
+          .map((rid) => currentBundle.project.roleTags.find((t) => t.id === rid)?.name)
+          .filter(Boolean)
+          .join(' / ');
         const isEdgeHighlighted =
-          isEdgeSelected || selectedEntityKey === sKey || selectedEntityKey === tKey;
-
-        const handles = resolveBestHandles(
-          sKey,
-          tKey,
-          rel.sourceHandle,
-          rel.targetHandle,
-          nodes
-        );
-        const canEditRel = canManageRelationship(actor, rel, currentBundle);
-
+          selectedEntityKey === sKey ||
+          selectedEntityKey === `group:${grp.id}` ||
+          selectedEntityKey === `memedge:${m.id}`;
+        const handles = resolveBestHandles(sKey, tKey, null, null, nodes);
+        const canEditMem = canEditPersonCard(actor, person, currentBundle);
         edges.push({
-          id: `rel:${rel.id}`,
+          id: `memedge:${m.id}`,
           source: sKey,
           target: tKey,
           sourceHandle: handles.sourceHandle,
           targetHandle: handles.targetHandle,
           type: 'smartRelation',
-          reconnectable: isEdgeSelected && canEditRel,
-          // 通常時はユーザ矢印（zIndex: 22、ラベル: 24）＜ ユーザカード（30〜35）
-          // フォーカス時は矢印（zIndex: 40）＜ ラベル（50）
-          zIndex: isEdgeHighlighted ? 40 : 22,
-          markerEnd:
-            rel.direction === 'forward' || rel.direction === 'bidirectional'
-              ? { type: MarkerType.ArrowClosed, color: rel.color, width: 18, height: 18 }
-              : undefined,
-          markerStart:
-            rel.direction === 'bidirectional'
-              ? { type: MarkerType.ArrowClosed, color: rel.color, width: 18, height: 18 }
-              : undefined,
+          zIndex: isEdgeHighlighted ? 40 : 18,
+          markerEnd: { type: MarkerType.ArrowClosed, color: grp.color, width: 14, height: 14 },
           data: {
-            relationshipId: rel.id,
-            label: rel.label,
-            direction: rel.direction,
-            color: rel.color,
-            lineStyle: rel.lineStyle,
-            pairIndex,
-            pairTotal,
+            relationshipId: `memedge:${m.id}`,
+            label: roleLabels || '所属',
+            direction: 'forward',
+            color: grp.color,
+            lineStyle: 'dashed',
+            pairIndex: 0,
+            pairTotal: 1,
             edgeTier: 'person',
             isHighlighted: isEdgeHighlighted,
-            isSelected: isEdgeSelected,
-            canReconnect: canEditRel,
-            onFocusRelationship: (rid: string) => onSelectEntityKey(`rel:${rid}`),
-            onOpenRelationship: canEditRel
-              ? (rid: string) => onOpenRelationshipEditor(rid)
+            isSelected: selectedEntityKey === `memedge:${m.id}`,
+            canReconnect: false,
+            onFocusRelationship: () => onSelectEntityKey(`memedge:${m.id}`),
+            onOpenRelationship: canEditMem
+              ? () => onOpenMembershipQuickEditor(m.id, m.personId, m.groupId)
               : undefined,
           },
         });
+      }
+    }
+
+    // 自分用プライベートメモ連動の片方向矢印（本人限定・他者完全非公開・頭10文字表示）
+    // ※人と人との公開関係線は完全撤廃し、自分用メモと完全連動させる
+    if (myPersonForNotes && activeDiagram.filterConfig?.showRelationships !== false) {
+      const sKey = `person:${myPersonForNotes.id}`;
+      if (visiblePersonKeys.has(sKey)) {
+        for (const [targetPersonId, note] of Object.entries(myPrivateNotes)) {
+          if (targetPersonId === myPersonForNotes.id) continue;
+          const tKey = `person:${targetPersonId}`;
+          if (!visiblePersonKeys.has(tKey)) continue;
+
+          const edgeId = `privnote:${targetPersonId}`;
+          const isEdgeSelected = selectedEntityKey === edgeId;
+          const isEdgeHighlighted =
+            isEdgeSelected || selectedEntityKey === sKey || selectedEntityKey === tKey;
+          const handles = resolveBestHandles(
+            sKey,
+            tKey,
+            note.sourceHandle,
+            note.targetHandle,
+            nodes
+          );
+          edges.push({
+            id: edgeId,
+            source: sKey,
+            target: tKey,
+            sourceHandle: handles.sourceHandle,
+            targetHandle: handles.targetHandle,
+            type: 'smartRelation',
+            reconnectable: isEdgeSelected,
+            zIndex: isEdgeHighlighted ? 40 : 22,
+            markerEnd: { type: MarkerType.ArrowClosed, color: '#7c3aed', width: 18, height: 18 },
+            data: {
+              relationshipId: edgeId,
+              label: formatPrivateNoteEdgeLabel(note),
+              direction: 'forward',
+              color: '#7c3aed',
+              lineStyle: 'solid',
+              pairIndex: 0,
+              pairTotal: 1,
+              edgeTier: 'person',
+              isHighlighted: isEdgeHighlighted,
+              isSelected: isEdgeSelected,
+              canReconnect: true,
+              onFocusRelationship: () => onSelectEntityKey(edgeId),
+              onOpenRelationship: () => onOpenPrivateNoteEditor(targetPersonId),
+            },
+          });
+        }
       }
     }
 
@@ -1157,11 +1532,14 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     actor,
     userProfiles,
     profileIcons,
+    myPrivateNotes,
     selectedEntityKey,
     connectedEntityKeys,
     permissions.isEditor,
     interactionMode,
     isExportingPng,
+    liveResizeOverrides,
+    handleResizingGroup,
     handleResizeGroup,
     groupMemberCounts,
     dragHoverGroupId,
@@ -1169,6 +1547,8 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     onSelectEntityKey,
     onOpenGroupDetail,
     onOpenPersonProfile,
+    onOpenPrivateNoteEditor,
+    onOpenMembershipQuickEditor,
     onOpenRelationshipEditor,
     toggleGroupCollapse,
   ]);
@@ -1230,12 +1610,32 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     []
   );
 
-  // ドラッグ中のリアルタイム判定（別グループへの移動 or Ctrl/右ドラッグによるコピー表示）
+  // ドラッグ中のリアルタイム判定（グループドラッグ時は周囲を自動押し出し、人物ドラッグ時は別グループ移動/コピー判定）
   // ※ドラッグ移動は管理者・編集者のみ可能
   const handleNodeDrag = useCallback(
     (event: React.MouseEvent | MouseEvent | TouchEvent, node: Node) => {
       if (!permissions.isEditor) return;
-      if (!activeDiagram || activeDiagram.viewMode !== 'mixed' || !currentBundle) return;
+      if (!activeDiagram || !currentBundle) return;
+
+      // グループ枠のドラッグ移動時：他のグループや直下メンバーと重ならないようリアルタイム押し出し
+      if (
+        (activeDiagram.viewMode === 'mixed' || activeDiagram.viewMode === 'groups') &&
+        node.id.startsWith('group:')
+      ) {
+        const gid = node.id.replace('group:', '');
+        const w = (node.style?.width as number) || 260;
+        const h = (node.style?.height as number) || 180;
+        const updates = computeResizePushoutUpdates(gid, {
+          x: node.position.x,
+          y: node.position.y,
+          width: w,
+          height: h,
+        });
+        setLiveResizeOverrides(updates);
+        return;
+      }
+
+      if (activeDiagram.viewMode !== 'mixed') return;
       if (!node.id.startsWith('mem:') && !node.id.startsWith('unaffiliated:')) return;
 
       const isCopy =
@@ -1266,19 +1666,41 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
         setDragHoverGroupId(null);
       }
     },
-    [activeDiagram, currentBundle, findTargetGroupAtAbsolutePoint, nodes, permissions.isEditor]
+    [
+      activeDiagram,
+      computeResizePushoutUpdates,
+      currentBundle,
+      findTargetGroupAtAbsolutePoint,
+      nodes,
+      permissions.isEditor,
+    ]
   );
 
-  // ドラッグ終了時の処理（管理者・編集者のみ可能）：
-  // - 初期画面（所属中心）で人物ノードを別のグループ枠へドロップした場合：
-  //   - 通常ドラッグ：元の所属を新しいグループへ「移動」
-  //   - Ctrl+ドラッグ（またはAlt/Cmd/右ドラッグ）：元の所属を残したまま新しいグループにも「コピー（複数所属追加）」
-  // - 同じグループ枠内でドロップした場合：枠からはみ出ないようクランプして座標保存
+  // ドラッグ終了時の処理（管理者・編集者のみ可能）
   const handleNodeDragStop = useCallback(
     async (event: React.MouseEvent | MouseEvent | TouchEvent, node: Node) => {
       setDragHoverGroupId(null);
       setDragIsCopyMode(false);
       if (!activeDiagram || !currentBundle || !permissions.isEditor) return;
+
+      // グループ枠のドラッグ終了時：重なり押し出し結果をまとめて保存
+      if (
+        (activeDiagram.viewMode === 'mixed' || activeDiagram.viewMode === 'groups') &&
+        node.id.startsWith('group:')
+      ) {
+        const gid = node.id.replace('group:', '');
+        const w = (node.style?.width as number) || 260;
+        const h = (node.style?.height as number) || 180;
+        const updates = computeResizePushoutUpdates(gid, {
+          x: node.position.x,
+          y: node.position.y,
+          width: w,
+          height: h,
+        });
+        setLiveResizeOverrides(null);
+        await updateMultipleNodePositions(activeDiagram.id, updates);
+        return;
+      }
 
       if (
         activeDiagram.viewMode === 'mixed' &&
@@ -1340,7 +1762,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
         return;
       }
 
-      // グループノードまたは人物図のノード座標保存
+      // 人物図のノード座標保存
       await updateNodePosition(activeDiagram.id, node.id, {
         x: Math.round(node.position.x),
         y: Math.round(node.position.y),
@@ -1348,11 +1770,13 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     },
     [
       activeDiagram,
+      computeResizePushoutUpdates,
       currentBundle,
       findTargetGroupAtAbsolutePoint,
       moveOrCopyMembershipByDrag,
       nodes,
       permissions.isEditor,
+      updateMultipleNodePositions,
       updateNodePosition,
     ]
   );
@@ -1362,6 +1786,9 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
       if (!currentBundle) return null;
       if (handleNodeId.startsWith('group:')) {
         return { kind: 'group', id: handleNodeId.replace('group:', '') };
+      }
+      if (handleNodeId.startsWith('people_grp:')) {
+        return { kind: 'group', id: handleNodeId.replace('people_grp:', '') };
       }
       if (handleNodeId.startsWith('person:')) {
         return { kind: 'person', id: handleNodeId.replace('person:', '') };
@@ -1379,7 +1806,10 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     [currentBundle]
   );
 
-  // キャンバス上の四方の点から別の四方の点へドラッグして新規関係線を作成
+  // キャンバス上の四方の点から別の四方の点へドラッグして接続：
+  // - 人↔人：自分用プライベートメモ（片方向・他者非公開）と完全連動
+  // - 人↔グループ（グループ所属線ON時）：グループへの所属・ロール編集
+  // - グループ↔グループ：グループ間の公開関係線
   const handleConnect = useCallback(
     (connection: Connection) => {
       if (!connection.source || !connection.target || !currentBundle) {
@@ -1390,6 +1820,58 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
       const tgt = resolveNodeEndpoint(connection.target);
       if (!src || !tgt) return;
 
+      const srcHandle = normalizeHandleSide(connection.sourceHandle);
+      const tgtHandle = normalizeHandleSide(connection.targetHandle);
+
+      // 1. 人物 ↔ 人物：自分用プライベートメモ（本人限定・片方向）と完全連動
+      if (src.kind === 'person' && tgt.kind === 'person') {
+        if (src.id === tgt.id) return;
+        const myCard = currentBundle.people.find((p) => actor.uid && p.linkedUid === actor.uid);
+        if (!myCard) {
+          setDragFeedbackToast('自分用メモの矢印を作るには、ログインして自分の人物カードを作成してください');
+          setTimeout(() => setDragFeedbackToast(null), 3500);
+          return;
+        }
+        if (src.id !== myCard.id && tgt.id !== myCard.id) {
+          setDragFeedbackToast('人と人をつなぐのは「自分のカード → 相手（自分用メモ・本人限定）」のみ作成できます');
+          setTimeout(() => setDragFeedbackToast(null), 3500);
+          return;
+        }
+        const targetPersonId = src.id === myCard.id ? tgt.id : src.id;
+        const alignedHandles =
+          src.id === myCard.id
+            ? { sourceHandle: srcHandle, targetHandle: tgtHandle }
+            : { sourceHandle: tgtHandle, targetHandle: srcHandle };
+        onOpenPrivateNoteEditor(targetPersonId, alignedHandles);
+        return;
+      }
+
+      // 2. 人物 ↔ グループ（特に人物図のグループ所属線ON時）：所属＆ロールを追加・編集
+      if (
+        (src.kind === 'person' && tgt.kind === 'group') ||
+        (src.kind === 'group' && tgt.kind === 'person')
+      ) {
+        const personId = src.kind === 'person' ? src.id : tgt.id;
+        const groupId = src.kind === 'group' ? src.id : tgt.id;
+        const targetPerson = currentBundle.people.find((p) => p.id === personId);
+        if (
+          activeDiagram?.viewMode === 'people' &&
+          activeDiagram.filterConfig?.showPersonGroupEdges
+        ) {
+          if (!targetPerson || !canEditPersonCard(actor, targetPerson, currentBundle)) {
+            setDragFeedbackToast('一般ログインユーザーは、自分自身のカードのグループ所属のみ編集できます');
+            setTimeout(() => setDragFeedbackToast(null), 3200);
+            return;
+          }
+          const existingMem = currentBundle.memberships.find(
+            (m) => m.personId === personId && m.groupId === groupId
+          );
+          onOpenMembershipQuickEditor(existingMem?.id ?? null, personId, groupId);
+          return;
+        }
+      }
+
+      // 3. グループ ↔ グループ（およびグループ関連の公開関係線）
       if (
         !canManageRelationship(
           actor,
@@ -1402,19 +1884,22 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
           currentBundle
         )
       ) {
-        setDragFeedbackToast(
-          '一般ログインユーザーは、自分自身の人物カードが関わる関係線のみ作成できます'
-        );
+        setDragFeedbackToast('グループ関係線の作成には管理者権限が必要です');
         setTimeout(() => setDragFeedbackToast(null), 3200);
         return;
       }
 
-      const srcHandle = normalizeHandleSide(connection.sourceHandle);
-      const tgtHandle = normalizeHandleSide(connection.targetHandle);
-
       onOpenRelationshipEditor(null, src, tgt, srcHandle, tgtHandle);
     },
-    [actor, currentBundle, onOpenRelationshipEditor, resolveNodeEndpoint]
+    [
+      activeDiagram,
+      actor,
+      currentBundle,
+      onOpenMembershipQuickEditor,
+      onOpenPrivateNoteEditor,
+      onOpenRelationshipEditor,
+      resolveNodeEndpoint,
+    ]
   );
 
   // 線を選択してから結点（端点）を別の四方（または別カード）へドラッグして結合場所を付け替える
@@ -1423,6 +1908,32 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
       if (!currentBundle || !newConnection.source || !newConnection.target) {
         return;
       }
+
+      // 自分用プライベートメモ矢印のハンドル付け替え
+      if (oldEdge.id.startsWith('privnote:')) {
+        const targetPersonId = oldEdge.id.replace('privnote:', '');
+        const existingNote = myPrivateNotes[targetPersonId];
+        if (!existingNote) return;
+        const srcHandle =
+          normalizeHandleSide(newConnection.sourceHandle) ??
+          normalizeHandleSide(oldEdge.sourceHandle) ??
+          existingNote.sourceHandle ??
+          null;
+        const tgtHandle =
+          normalizeHandleSide(newConnection.targetHandle) ??
+          normalizeHandleSide(oldEdge.targetHandle) ??
+          existingNote.targetHandle ??
+          null;
+        await savePrivatePersonNote(targetPersonId, existingNote.memo, existingNote.tags, {
+          sourceHandle: srcHandle,
+          targetHandle: tgtHandle,
+        });
+        onSelectEntityKey(oldEdge.id);
+        setDragFeedbackToast('自分用メモ矢印の結合位置を変更しました');
+        setTimeout(() => setDragFeedbackToast(null), 2400);
+        return;
+      }
+
       const relId = oldEdge.id.replace('rel:', '').split('__')[0];
       const existingRel = currentBundle.relationships.find((r) => r.id === relId);
       if (!existingRel) return;
@@ -1478,7 +1989,15 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
       setDragFeedbackToast(`関係線「${existingRel.label}」の結合場所を付け替えました`);
       setTimeout(() => setDragFeedbackToast(null), 2800);
     },
-    [actor, currentBundle, onSelectEntityKey, resolveNodeEndpoint, upsertRelationship]
+    [
+      actor,
+      currentBundle,
+      myPrivateNotes,
+      onSelectEntityKey,
+      resolveNodeEndpoint,
+      savePrivatePersonNote,
+      upsertRelationship,
+    ]
   );
 
   // 自動整列の実行
@@ -1666,15 +2185,22 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
       : [];
   const selectedRoleIdsUi = filterCfg?.selectedRoleIds ?? [];
   const selectedSkillIdsUi = filterCfg?.selectedSkillIds ?? [];
+  const selectedInterestIdsUi = filterCfg?.selectedInterestIds ?? [];
   const selectedRelTagIdsUi = filterCfg?.selectedRelationTagIds ?? [];
   const activeFilterCount =
     selectedGroupIdsUi.length +
     selectedRoleIdsUi.length +
     selectedSkillIdsUi.length +
+    selectedInterestIdsUi.length +
     selectedRelTagIdsUi.length;
 
   const toggleFilterId = (
-    key: 'selectedGroupIds' | 'selectedRoleIds' | 'selectedSkillIds' | 'selectedRelationTagIds',
+    key:
+      | 'selectedGroupIds'
+      | 'selectedRoleIds'
+      | 'selectedSkillIds'
+      | 'selectedInterestIds'
+      | 'selectedRelationTagIds',
     current: string[],
     id: string
   ) => {
@@ -1696,6 +2222,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
         selectedGroupIds: [],
         selectedRoleIds: [],
         selectedSkillIds: [],
+        selectedInterestIds: [],
         selectedRelationTagIds: [],
       },
     });
@@ -1703,7 +2230,12 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
 
   const filterSections: {
     title: string;
-    key: 'selectedGroupIds' | 'selectedRoleIds' | 'selectedSkillIds' | 'selectedRelationTagIds';
+    key:
+      | 'selectedGroupIds'
+      | 'selectedRoleIds'
+      | 'selectedSkillIds'
+      | 'selectedInterestIds'
+      | 'selectedRelationTagIds';
     selected: string[];
     items: { id: string; name: string; color?: string }[];
   }[] = [
@@ -1711,9 +2243,9 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
       title: 'グループ',
       key: 'selectedGroupIds',
       selected: selectedGroupIdsUi,
-      items: currentBundle.groups.map((g) => ({
+      items: sortGroupsHierarchically(currentBundle.groups).map((g) => ({
         id: g.id,
-        name: `${g.kind === 'large' ? '■ ' : '└ '}${g.name}`,
+        name: formatGroupHierarchyName(g, currentBundle.groups, { preferShortName: true }),
         color: g.color,
       })),
     },
@@ -1728,6 +2260,12 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
       key: 'selectedSkillIds',
       selected: selectedSkillIdsUi,
       items: currentBundle.project.skillTags,
+    },
+    {
+      title: '関心・やってみたいテーマ',
+      key: 'selectedInterestIds',
+      selected: selectedInterestIdsUi,
+      items: currentBundle.project.interestTags ?? [],
     },
     {
       title: '関係タグ',
@@ -1797,7 +2335,11 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
                     : 'bg-slate-200/60 text-slate-600 border-transparent hover:bg-slate-200 hover:text-slate-900'
                 }`}
               >
-                <Network size={12} className={isActive ? 'text-indigo-600' : 'text-slate-400'} />
+                {diag.viewMode === 'calendar' ? (
+                  <Calendar size={12} className={isActive ? 'text-indigo-600' : 'text-slate-400'} />
+                ) : (
+                  <Network size={12} className={isActive ? 'text-indigo-600' : 'text-slate-400'} />
+                )}
                 {editingTabId === diag.id && permissions.isEditor ? (
                   <input
                     type="text"
@@ -1910,6 +2452,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
                 { id: 'mixed', label: '初期画面（所属中心）', icon: GitBranch },
                 { id: 'people', label: '人物図（人中心）', icon: Users },
                 { id: 'groups', label: 'グループ図（グループ中心）', icon: Network },
+                { id: 'calendar', label: 'グループカレンダー', icon: Calendar },
               ] as const
             ).map((m) => {
               const Icon = m.icon;
@@ -1937,6 +2480,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
             })}
           </div>
 
+          {activeDiagram.viewMode !== 'calendar' && (
           <div className="flex items-center gap-1.5 flex-wrap">
             <div className="relative">
               <button
@@ -2065,9 +2609,11 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
               {isExportingPng ? 'PNG出力中...' : 'PNG書き出し'}
             </button>
           </div>
+          )}
         </div>
 
         {/* 2行目：カード表示・コンパクト表示 ＋ 移動・つなぐ ＋ 矢印表示（ON/OFF・デフォルトOFF） */}
+        {activeDiagram.viewMode !== 'calendar' && (
         <div className="flex flex-wrap items-center gap-2">
           {/* カードスタイル切替（全モード共通配置） */}
           <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
@@ -2144,6 +2690,32 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
             <span>矢印表示：{isArrowsVisible ? 'ON' : 'OFF'}</span>
           </button>
 
+          {/* 人物図専用：グループ所属をエッジ線として結ぶトグル */}
+          {activeDiagram.viewMode === 'people' && (
+            <button
+              type="button"
+              onClick={() =>
+                updateDiagram(activeDiagram.id, {
+                  filterConfig: {
+                    ...activeDiagram.filterConfig,
+                    showPersonGroupEdges: !activeDiagram.filterConfig?.showPersonGroupEdges,
+                  },
+                })
+              }
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-extrabold transition ${
+                activeDiagram.filterConfig?.showPersonGroupEdges
+                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                  : 'bg-slate-100 text-slate-600 border-slate-200 hover:text-slate-900'
+              }`}
+              data-testid="toggle-person-group-edges-btn"
+            >
+              <GitBranch size={13} />
+              <span>
+                グループ所属線：{activeDiagram.filterConfig?.showPersonGroupEdges ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          )}
+
           {selectedEntityKey && (
             <button
               type="button"
@@ -2154,9 +2726,16 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
             </button>
           )}
         </div>
+        )}
       </div>
 
-      {/* 3. キャンバス領域 */}
+      {/* 3. キャンバス領域（グループカレンダーモード時はGoogleカレンダー統合ビューを表示） */}
+      {activeDiagram.viewMode === 'calendar' ? (
+        <GroupCalendarView
+          onOpenGroupDetail={onOpenGroupDetail}
+          onOpenGroupEditor={onOpenGroupEditor}
+        />
+      ) : (
       <div
         ref={canvasWrapperRef}
         onContextMenu={(e) => e.preventDefault()}
@@ -2262,6 +2841,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
           />
         </ReactFlow>
       </div>
+      )}
     </div>
   );
 };

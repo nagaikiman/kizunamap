@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Flame,
   ImagePlus,
   Link2,
   Lock,
@@ -15,13 +16,15 @@ import {
   Plus,
   ShieldAlert,
   Sparkles,
+  StickyNote,
   Trash2,
   Unlink,
   UserCheck,
   X,
 } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext';
-import type { ProfileLink } from '../../types/domain';
+import type { AvailabilityStatus, HandleSide, ProfileLink } from '../../types/domain';
+import { formatGroupHierarchyName } from '../../utils/groupRules';
 import { canEditPersonCard, resolvePersonView } from '../../utils/securityGuards';
 import { getSafeCharCount } from '../../utils/validation';
 import { AvatarBadge, AVATAR_PRESET_OPTIONS } from '../common/AvatarBadge';
@@ -31,12 +34,19 @@ interface PersonProfileModalProps {
   personId: string;
   onClose: () => void;
   onEditPersonProjectFields?: (personId: string) => void;
+  initialEditPrivateNote?: boolean;
+  initialPrivateNoteHandles?: {
+    sourceHandle?: HandleSide | null;
+    targetHandle?: HandleSide | null;
+  };
 }
 
 export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
   personId,
   onClose,
   onEditPersonProjectFields,
+  initialEditPrivateNote = false,
+  initialPrivateNoteHandles,
 }) => {
   const {
     currentBundle,
@@ -45,6 +55,9 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
     userProfiles,
     profileIcons,
     updateSelfProfile,
+    myPrivateNotes,
+    savePrivatePersonNote,
+    deletePrivatePersonNote,
     invitations,
     createAccountInvitation,
     unlinkPersonAccount,
@@ -56,6 +69,8 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
   // 本人プロフィール編集フォーム状態
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
+  const [currentChallenge, setCurrentChallenge] = useState('');
+  const [availabilityStatus, setAvailabilityStatus] = useState<AvailabilityStatus>('unset');
   const [links, setLinks] = useState<ProfileLink[]>([]);
   const [isPublic, setIsPublic] = useState(false);
   const [avatarPreset, setAvatarPreset] = useState('user');
@@ -65,6 +80,15 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
   const [removeIconFlag, setRemoveIconFlag] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+
+  // 自分だけの関係性メモ（VRChat風・本人限定・矢印と完全連動）
+  const existingPrivateNote = myPrivateNotes[personId];
+  const [isEditingNote, setIsEditingNote] = useState(Boolean(initialEditPrivateNote));
+  const [privateNoteMemo, setPrivateNoteMemo] = useState(existingPrivateNote?.memo || '');
+  const [privateNoteTagsText, setPrivateNoteTagsText] = useState(
+    (existingPrivateNote?.tags || []).join(', ')
+  );
+  const [privateNoteFeedback, setPrivateNoteFeedback] = useState<string | null>(null);
 
   // 管理者によるひも付け招待フォーム状態
   const [inviteEmail, setInviteEmail] = useState('');
@@ -111,12 +135,37 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
     .map((sid) => currentBundle.project.skillTags.find((t) => t.id === sid))
     .filter(Boolean);
 
-  // この人物が関わるすべての関係性（人物↔人物、人物↔グループの両方をユーザー情報として表示）
+  const interests = (person.interestIds ?? [])
+    .map((iid) => (currentBundle.project.interestTags ?? []).find((t) => t.id === iid))
+    .filter(Boolean);
+
+  const AVAILABILITY_META: Record<
+    AvailabilityStatus,
+    { label: string; badgeClass: string } | null
+  > = {
+    open: {
+      label: '🟢 イベント誘ってOK・相談歓迎',
+      badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    },
+    interested: {
+      label: '🟡 テーマ次第でイベント参加したい',
+      badgeClass: 'bg-amber-100 text-amber-800 border-amber-200',
+    },
+    busy: {
+      label: '🟠 今は集中・多忙期',
+      badgeClass: 'bg-orange-100 text-orange-800 border-orange-200',
+    },
+    unset: null,
+  };
+  const availabilityInfo = AVAILABILITY_META[resolved.availabilityStatus];
+
+  // この人物とグループの関係性のみ表示（人と人の公開関係線は完全撤廃）
   const relatedRelationships = currentBundle.relationships
     .filter(
       (r) =>
-        (r.sourceKind === 'person' && r.sourceId === person.id) ||
-        (r.targetKind === 'person' && r.targetId === person.id)
+        !(r.sourceKind === 'person' && r.targetKind === 'person') &&
+        ((r.sourceKind === 'person' && r.sourceId === person.id) ||
+          (r.targetKind === 'person' && r.targetId === person.id))
     )
     .map((r) => {
       const isSource = r.sourceKind === 'person' && r.sourceId === person.id;
@@ -176,6 +225,10 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
     const currentProf = userProfiles[person.linkedUid];
     setDisplayName(currentProf?.displayName || person.displayName);
     setBio(currentProf?.bio || '');
+    setCurrentChallenge(currentProf?.currentChallenge || person.currentChallenge || '');
+    setAvailabilityStatus(
+      currentProf?.availabilityStatus || person.availabilityStatus || 'unset'
+    );
     setLinks(currentProf?.links ? currentProf.links.map((l) => ({ ...l })) : []);
     setIsPublic(currentProf?.isPublic ?? false);
     setAvatarPreset(currentProf?.avatarPreset || person.avatarPreset || 'user');
@@ -197,6 +250,8 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
         {
           displayName,
           bio,
+          currentChallenge,
+          availabilityStatus,
           links,
           isPublic,
           avatarPreset,
@@ -281,7 +336,14 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
                 )}
                 {resolved.linkStatus === 'unlinked' && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
-                    アカウント未連携
+                    仮カード（アカウント未連携）
+                  </span>
+                )}
+                {availabilityInfo && (
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${availabilityInfo.badgeClass}`}
+                  >
+                    {availabilityInfo.label}
                   </span>
                 )}
               </div>
@@ -430,6 +492,40 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
                   onChange={(e) => setDisplayName(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
                 />
+              </div>
+
+              {/* 今これにチャレンジ中！ & 声かけステータス */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                <div className="md:col-span-7">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    🔥 今これにチャレンジ中！（最大140文字・勉強会や話題のきっかけに）
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    placeholder="例: 生成AIエージェントで業務自動化に挑戦中！"
+                    value={currentChallenge}
+                    onChange={(e) => setCurrentChallenge(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div className="md:col-span-5">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    イベント・声かけステータス
+                  </label>
+                  <select
+                    value={availabilityStatus}
+                    onChange={(e) =>
+                      setAvailabilityStatus(e.target.value as AvailabilityStatus)
+                    }
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+                  >
+                    <option value="unset">未設定</option>
+                    <option value="open">🟢 イベント誘ってOK・相談歓迎</option>
+                    <option value="interested">🟡 テーマ次第で参加したい</option>
+                    <option value="busy">🟠 今は集中・多忙期</option>
+                  </select>
+                </div>
               </div>
 
               {/* 本人コメント（最大400文字、日本語・絵文字・UTF-16コード単位を考慮した安全カウント表示） */}
@@ -605,6 +701,19 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
                       🔒 現在「非公開」設定中です（あなた本人にのみこの内容が見えています）
                     </div>
                   )}
+                  {resolved.currentChallenge && (
+                    <div className="rounded-xl bg-gradient-to-r from-orange-50 to-amber-50 border border-orange-200 px-3.5 py-2.5 flex items-start gap-2">
+                      <Flame size={16} className="text-orange-500 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-orange-700 block">
+                          今これにチャレンジ中！
+                        </span>
+                        <p className="text-xs font-bold text-slate-900 mt-0.5">
+                          {resolved.currentChallenge}
+                        </p>
+                      </div>
+                    </div>
+                  )}
                   <div>
                     <span className="text-[11px] font-semibold text-slate-400 block mb-1">
                       本人コメント
@@ -687,12 +796,9 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
                           className="w-3 h-3 rounded-full shrink-0"
                           style={{ backgroundColor: group!.color }}
                         />
-                        {parentGroup && (
-                          <span className="text-xs font-semibold text-slate-400">
-                            {parentGroup.name} /
-                          </span>
-                        )}
-                        <span className="text-sm font-bold text-slate-900">{group!.name}</span>
+                        <span className="text-sm font-bold text-slate-900">
+                          {formatGroupHierarchyName(group!, currentBundle.groups)}
+                        </span>
                         <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
                           {group!.kind === 'large' ? '大グループ直接所属' : '小グループ所属'}
                         </span>
@@ -732,78 +838,234 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
             )}
           </div>
 
-          {/* 関係性一覧（人物間および「グループ-人」の関係性をユーザー情報として表示） */}
-          <div className="space-y-2.5">
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-              <Link2 size={14} className="text-indigo-600" />
-              登録されている関係性（人物・グループとの関係：{relatedRelationships.length}件）
-            </h3>
-            {relatedRelationships.length > 0 ? (
-              <div className="grid grid-cols-1 gap-2">
-                {relatedRelationships.map(
-                  ({ rel, otherKind, otherName, otherColor, directionSymbol }) => (
-                    <div
-                      key={rel.id}
-                      className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap"
+          {/* 自分だけの関係性メモ（VRChat風・完全プライベート・管理者にも非公開） */}
+          <div className="rounded-2xl border border-violet-200 bg-violet-50/50 p-4 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <h3 className="text-xs font-extrabold text-violet-950 flex items-center gap-1.5">
+                <StickyNote size={14} className="text-violet-600" />
+                自分だけの関係性メモ（本人限定・他者完全非公開）
+              </h3>
+              {actor.uid && !isEditingNote && (
+                <button
+                  type="button"
+                  data-testid="edit-private-note-btn"
+                  onClick={() => {
+                    setPrivateNoteMemo(existingPrivateNote?.memo || '');
+                    setPrivateNoteTagsText((existingPrivateNote?.tags || []).join(', '));
+                    setPrivateNoteFeedback(null);
+                    setIsEditingNote(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-violet-700"
+                >
+                  <Pencil size={11} />
+                  {existingPrivateNote ? 'メモを編集' : 'メモを書く'}
+                </button>
+              )}
+            </div>
+
+            {privateNoteFeedback && (
+              <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-[11px] font-semibold text-emerald-800">
+                {privateNoteFeedback}
+              </div>
+            )}
+
+            {!actor.uid ? (
+              <p className="text-[11px] text-violet-800">
+                🔒 ログインすると、この方についての自分だけの関係性メモ（どこで話したか・相談したいこと等）を非公開で残せます。
+              </p>
+            ) : isEditingNote ? (
+              <div className="space-y-2.5 bg-white rounded-xl border border-violet-200 p-3.5">
+                <p className="text-[11px] text-slate-500">
+                  ※このメモはあなたのアカウント専用です。相手本人やプロジェクト管理者・オーナーであっても一切閲覧できません。保存すると図上に自分→相手への片方向矢印（頭10文字）が本人限定で表示されます。
+                </p>
+                <textarea
+                  rows={3}
+                  maxLength={400}
+                  value={privateNoteMemo}
+                  onChange={(e) => setPrivateNoteMemo(e.target.value)}
+                  placeholder="例: 勉強会でRAGの話で盛り上がった。次回ハンズオンに誘ってみる！"
+                  data-testid="private-note-textarea"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-violet-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={privateNoteTagsText}
+                  onChange={(e) => setPrivateNoteTagsText(e.target.value)}
+                  placeholder="自分用ショートタグ（カンマ区切り 例: 勉強会仲間, 相談したい）"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
+                />
+                <div className="flex items-center justify-between pt-1">
+                  {existingPrivateNote ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await deletePrivatePersonNote(person.id);
+                        setIsEditingNote(false);
+                        setPrivateNoteFeedback('自分だけのメモを削除しました。');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
                     >
-                      <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
-                        <span className="text-slate-600">{resolved.effectiveDisplayName}</span>
-                        <span
-                          className="inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-extrabold text-white"
-                          style={{ backgroundColor: rel.color || '#475569' }}
-                        >
-                          {directionSymbol} {rel.label}
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0"
-                            style={{ backgroundColor: otherColor }}
-                          />
-                          <span>{otherName}</span>
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">
-                            {otherKind === 'group' ? 'グループ' : '人物'}
-                          </span>
-                        </span>
-                      </div>
-                      {rel.memo && (
-                        <span className="text-[11px] text-slate-500">{rel.memo}</span>
-                      )}
-                    </div>
-                  )
+                      <Trash2 size={11} /> メモを削除
+                    </button>
+                  ) : (
+                    <div />
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingNote(false)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-600"
+                    >
+                      キャンセル
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="save-private-note-btn"
+                      onClick={async () => {
+                        const parsedTags = privateNoteTagsText
+                          .split(/[,、]/)
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        await savePrivatePersonNote(
+                          person.id,
+                          privateNoteMemo,
+                          parsedTags,
+                          initialPrivateNoteHandles
+                        );
+                        setIsEditingNote(false);
+                        setPrivateNoteFeedback(
+                          '自分だけの関係性メモを保存しました（あなた専用で図の矢印にも反映されます）。'
+                        );
+                      }}
+                      className="rounded-lg bg-violet-600 px-3.5 py-1 text-xs font-bold text-white hover:bg-violet-700"
+                    >
+                      非公開で保存
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : existingPrivateNote ? (
+              <div className="bg-white rounded-xl border border-violet-200 p-3.5 space-y-2">
+                {existingPrivateNote.tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {existingPrivateNote.tags.map((t, idx) => (
+                      <span
+                        key={idx}
+                        className="rounded-full bg-violet-100 px-2.5 py-0.5 text-[10px] font-bold text-violet-800"
+                      >
+                        #{t}
+                      </span>
+                    ))}
+                  </div>
                 )}
+                <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+                  {existingPrivateNote.memo || '（本文なし）'}
+                </p>
               </div>
             ) : (
-              <div className="rounded-xl border border-dashed border-slate-200 p-3.5 text-center text-xs text-slate-400">
-                登録されている関係性はありません
-              </div>
+              <p className="text-[11px] text-slate-500">
+                まだメモはありません。「メモを書く」から自分だけの覚書を残せます（管理者や相手にも非公開）。
+              </p>
             )}
           </div>
 
-          {/* スキル・プロジェクト用メモ */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-              <span className="text-[11px] font-bold text-slate-500 block mb-2">スキルタグ</span>
-              {skills.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {skills.map((s) =>
-                    s ? (
+          {/* グループとの公開関係性一覧（登録があるときのみ表示） */}
+          {relatedRelationships.length > 0 && (
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+              <Link2 size={14} className="text-indigo-600" />
+              グループとの関係性（{relatedRelationships.length}件）
+            </h3>
+            <div className="grid grid-cols-1 gap-2">
+              {relatedRelationships.map(
+                ({ rel, otherKind, otherName, otherColor, directionSymbol }) => (
+                  <div
+                    key={rel.id}
+                    className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap"
+                  >
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                      <span className="text-slate-600">{resolved.effectiveDisplayName}</span>
                       <span
-                        key={s.id}
-                        className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold"
-                        style={{
-                          borderColor: `${s.color}55`,
-                          backgroundColor: `${s.color}15`,
-                          color: s.color,
-                        }}
+                        className="inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-extrabold text-white"
+                        style={{ backgroundColor: rel.color || '#475569' }}
                       >
-                        {s.name}
+                        {directionSymbol} {rel.label}
                       </span>
-                    ) : null
-                  )}
-                </div>
-              ) : (
-                <span className="text-xs text-slate-400">スキル未設定</span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: otherColor }}
+                        />
+                        <span>{otherName}</span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">
+                          {otherKind === 'group' ? 'グループ' : '人物'}
+                        </span>
+                      </span>
+                    </div>
+                    {rel.memo && (
+                      <span className="text-[11px] text-slate-500">{rel.memo}</span>
+                    )}
+                  </div>
+                )
               )}
+            </div>
+          </div>
+          )}
+
+          {/* スキル・関心タグ・プロジェクト用メモ */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
+              <div>
+                <span className="text-[11px] font-bold text-slate-500 block mb-2">スキルタグ</span>
+                {skills.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {skills.map((s) =>
+                      s ? (
+                        <span
+                          key={s.id}
+                          className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold"
+                          style={{
+                            borderColor: `${s.color}55`,
+                            backgroundColor: `${s.color}15`,
+                            color: s.color,
+                          }}
+                        >
+                          {s.name}
+                        </span>
+                      ) : null
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-xs text-slate-400">スキル未設定</span>
+                )}
+              </div>
+
+              <div className="pt-2.5 border-t border-slate-100">
+                <span className="text-[11px] font-bold text-slate-500 block mb-2">
+                  関心・やってみたいテーマ
+                </span>
+                {interests.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {interests.map((it) =>
+                      it ? (
+                        <span
+                          key={it.id}
+                          className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold"
+                          style={{
+                            borderColor: `${it.color}55`,
+                            backgroundColor: `${it.color}15`,
+                            color: it.color,
+                          }}
+                        >
+                          #{it.name}
+                        </span>
+                      ) : null
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-xs text-slate-400">関心タグ未設定</span>
+                )}
+              </div>
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white p-3.5">

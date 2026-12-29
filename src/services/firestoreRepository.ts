@@ -16,6 +16,7 @@ import type {
   Group,
   Membership,
   Person,
+  PrivatePersonNote,
   ProfileIconDoc,
   Project,
   ProjectBundle,
@@ -23,13 +24,14 @@ import type {
   Relationship,
   UserProfile,
 } from '../types/domain';
-import { evaluateProjectAccess, type AuthActor } from '../utils/securityGuards';
+import { canEditGroup, evaluateProjectAccess, type AuthActor } from '../utils/securityGuards';
 
 export interface FirestoreWorkspaceSnapshot {
   projects: Record<string, ProjectBundle>;
   userProfiles: Record<string, UserProfile>;
   profileIcons: Record<string, ProfileIconDoc>;
   invitations: AccountInvitation[];
+  privateNotesByUid?: Record<string, Record<string, PrivatePersonNote>>;
 }
 
 function deepEqual(a: unknown, b: unknown): boolean {
@@ -55,9 +57,11 @@ export function serializeProjectDoc(bundle: ProjectBundle): Record<string, unkno
     isPublic: Boolean(p.isPublic),
     roleTags: p.roleTags ?? [],
     skillTags: p.skillTags ?? [],
+    interestTags: p.interestTags ?? [],
     relationTags: p.relationTags ?? [],
     groupTags: p.groupTags ?? [],
     adminUids,
+    allowPublicPersonRelations: p.allowPublicPersonRelations !== false,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
   };
@@ -68,15 +72,28 @@ export function serializeGroupDoc(g: Group): Record<string, unknown> {
     id: g.id,
     projectId: g.projectId,
     name: g.name,
+    shortName: g.shortName ?? '',
     kind: g.kind,
     parentGroupId: g.parentGroupId ?? null,
     color: g.color,
     description: g.description ?? '',
     tags: g.tags ?? [],
+    links: (g.links ?? []).filter((l) => l.visibility === 'public'),
+    ownerUids: g.ownerUids ?? [],
+    googleCalendarId: g.googleCalendarId ?? '',
     iconId: g.iconId ?? null,
     iconRevision: g.iconRevision ?? 0,
     avatarPreset: g.avatarPreset ?? 'building',
     order: g.order ?? 0,
+    updatedAt: g.updatedAt,
+  };
+}
+
+export function serializeGroupPrivateDetailsDoc(g: Group): Record<string, unknown> {
+  return {
+    groupId: g.id,
+    projectId: g.projectId,
+    memberLinks: (g.memberLinks ?? []).filter((l) => l.visibility === 'members_only'),
     updatedAt: g.updatedAt,
   };
 }
@@ -88,6 +105,9 @@ export function serializePersonDoc(p: Person): Record<string, unknown> {
     displayName: p.displayName,
     globalRoleIds: p.globalRoleIds ?? [],
     skillIds: p.skillIds ?? [],
+    interestIds: p.interestIds ?? [],
+    currentChallenge: p.currentChallenge ?? '',
+    availabilityStatus: p.availabilityStatus ?? 'unset',
     color: p.color,
     projectMemo: p.projectMemo ?? '',
     linkedUid: p.linkedUid ?? null,
@@ -183,6 +203,8 @@ export function serializeUserProfileDoc(prof: UserProfile): Record<string, unkno
     isPublic: Boolean(prof.isPublic),
     iconRevision: prof.iconRevision ?? 0,
     avatarPreset: prof.avatarPreset ?? 'user',
+    currentChallenge: prof.currentChallenge ?? '',
+    availabilityStatus: prof.availabilityStatus ?? 'unset',
     updatedAt: prof.updatedAt,
   };
 }
@@ -242,6 +264,24 @@ async function loadSingleProjectBundle(
   const groups = groupsSnap.docs
     .map((d) => d.data() as Group)
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+  // ログイン済みメンバーのみ、メンバー限定リンク（groupPrivateDetails）を取得
+  if (actor.uid) {
+    try {
+      const privSnap = await getDocs(collection(db, 'projects', pid, 'groupPrivateDetails'));
+      const privMap = new Map<string, Group['memberLinks']>();
+      for (const d of privSnap.docs) {
+        const data = d.data() as { groupId?: string; memberLinks?: Group['memberLinks'] };
+        privMap.set(data.groupId || d.id, data.memberLinks ?? []);
+      }
+      for (const g of groups) {
+        const ml = privMap.get(g.id);
+        if (ml) g.memberLinks = ml;
+      }
+    } catch {
+      // ignore if not permitted
+    }
+  }
   const people = peopleSnap.docs.map((d) => d.data() as Person);
   const memberships = membershipsSnap.docs.map((d) => d.data() as Membership);
   const relationships = relsSnap.docs.map((d) => d.data() as Relationship);
@@ -423,9 +463,23 @@ export async function loadWorkspaceFromFirestore(
     );
   }
 
-  // 5. 招待（ログイン済み本人の招待 + 管理中プロジェクトの招待）
+  // 5. 招待（ログイン済み本人の招待 + 管理中プロジェクトの招待）＆ 自分だけの関係性メモ
   const invitationsMap = new Map<string, AccountInvitation>();
+  const privateNotesByUid: Record<string, Record<string, PrivatePersonNote>> = {};
   if (actor.uid) {
+    const myUid = actor.uid;
+    profileTasks.push(
+      getDocs(collection(db, 'userPrivateNotes', myUid, 'personNotes'))
+        .then((snap) => {
+          const map: Record<string, PrivatePersonNote> = {};
+          for (const d of snap.docs) {
+            const note = d.data() as PrivatePersonNote;
+            map[note.targetPersonId || d.id] = note;
+          }
+          privateNotesByUid[myUid] = map;
+        })
+        .catch(() => {})
+    );
     if (actor.email && actor.emailVerified) {
       profileTasks.push(
         getDocs(
@@ -466,6 +520,7 @@ export async function loadWorkspaceFromFirestore(
     userProfiles,
     profileIcons,
     invitations: Array.from(invitationsMap.values()),
+    privateNotesByUid,
   };
 }
 
@@ -574,27 +629,43 @@ export async function syncStoreDiffToFirestore(
       }
     }
 
-    // groups 差分
+    // groups 差分（管理者またはグループオーナーが編集したグループを保存）
     const prevGroups = new Map((prevB?.groups ?? []).map((g) => [g.id, g]));
     const nextGroups = new Map(nextB.groups.map((g) => [g.id, g]));
-    if (access.isAdmin) {
-      for (const [gid, g] of nextGroups) {
-        const pg = prevGroups.get(gid);
-        if (!pg || !deepEqual(pg, g)) {
-          const serialized = serializeGroupDoc(g);
-          if (g.kind === 'large') {
-            stage1ProjectsAndLargeGroups.push((b) =>
-              b.set(doc(db, 'projects', pid, 'groups', gid), serialized)
-            );
-          } else {
-            stage2SmallGroups.push((b) =>
-              b.set(doc(db, 'projects', pid, 'groups', gid), serialized)
-            );
-          }
+    for (const [gid, g] of nextGroups) {
+      const pg = prevGroups.get(gid);
+      if (!pg || !deepEqual(pg, g)) {
+        const canEditThisGroup = access.isAdmin || (pg ? canEditGroup(actor, pg, nextB) : false);
+        if (!canEditThisGroup) continue;
+        const serialized = serializeGroupDoc(g);
+        if (g.kind === 'large') {
+          stage1ProjectsAndLargeGroups.push((b) =>
+            b.set(doc(db, 'projects', pid, 'groups', gid), serialized)
+          );
+        } else {
+          stage2SmallGroups.push((b) =>
+            b.set(doc(db, 'projects', pid, 'groups', gid), serialized)
+          );
+        }
+        // メンバー限定リンクも同期
+        const prevMemberLinks = pg?.memberLinks ?? [];
+        const nextMemberLinks = g.memberLinks ?? [];
+        if (!deepEqual(prevMemberLinks, nextMemberLinks)) {
+          stage4Dependents.push((b) =>
+            b.set(
+              doc(db, 'projects', pid, 'groupPrivateDetails', gid),
+              serializeGroupPrivateDetailsDoc(g)
+            )
+          );
         }
       }
+    }
+    if (access.isAdmin) {
       for (const [gid, pg] of prevGroups) {
         if (!nextGroups.has(gid)) {
+          delStage4LargeGroupsAndMisc.push((b) =>
+            b.delete(doc(db, 'projects', pid, 'groupPrivateDetails', gid))
+          );
           if (pg.kind === 'small') {
             delStage3SmallGroups.push((b) => b.delete(doc(db, 'projects', pid, 'groups', gid)));
           } else {
@@ -763,6 +834,31 @@ export async function syncStoreDiffToFirestore(
       stage5ProfileAndIcon.push((b) => b.set(doc(db, 'profileIcons', uid), serialized));
     } else if (prevIcon && !nextIcon) {
       stage5ProfileAndIcon.push((b) => b.delete(doc(db, 'profileIcons', uid)));
+    }
+
+    // 自分だけの関係性メモ差分（本人のみ）
+    const prevNotes = prev.privateNotesByUid?.[uid] ?? {};
+    const nextNotes = next.privateNotesByUid?.[uid] ?? {};
+    for (const [targetPersonId, note] of Object.entries(nextNotes)) {
+      if (!prevNotes[targetPersonId] || !deepEqual(prevNotes[targetPersonId], note)) {
+        stage5ProfileAndIcon.push((b) =>
+          b.set(doc(db, 'userPrivateNotes', uid, 'personNotes', targetPersonId), {
+            targetPersonId: note.targetPersonId,
+            memo: note.memo,
+            tags: note.tags,
+            sourceHandle: note.sourceHandle ?? null,
+            targetHandle: note.targetHandle ?? null,
+            updatedAt: note.updatedAt,
+          })
+        );
+      }
+    }
+    for (const targetPersonId of Object.keys(prevNotes)) {
+      if (!nextNotes[targetPersonId]) {
+        stage5ProfileAndIcon.push((b) =>
+          b.delete(doc(db, 'userPrivateNotes', uid, 'personNotes', targetPersonId))
+        );
+      }
     }
   }
 

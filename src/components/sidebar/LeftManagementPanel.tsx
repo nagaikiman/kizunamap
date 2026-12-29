@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Eye,
+  Flame,
   FolderGit2,
   GitCommitHorizontal,
   GripVertical,
@@ -19,9 +20,10 @@ import {
   Users,
 } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext';
-import { calculateGroupMemberCounts } from '../../utils/groupRules';
+import { calculateGroupMemberCounts, formatGroupHierarchyName } from '../../utils/groupRules';
 import {
   canCreateSelfPerson,
+  canEditGroup,
   canEditPersonCard,
   canManageRelationship,
   getPersonPrivilegeRole,
@@ -78,13 +80,15 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
   const [newTagName, setNewTagName] = useState('');
   const [newTagColor, setNewTagColor] = useState('#2563eb');
   const [newTagCategory, setNewTagCategory] = useState<
-    'roleTags' | 'skillTags' | 'relationTags' | 'groupTags'
+    'roleTags' | 'skillTags' | 'interestTags' | 'relationTags' | 'groupTags'
   >('roleTags');
+  const [newTagAdminOnly, setNewTagAdminOnly] = useState(false);
   const [editingTagId, setEditingTagId] = useState<string | null>(null);
   const [editingTagName, setEditingTagName] = useState('');
   const [editingTagColor, setEditingTagColor] = useState('#2563eb');
+  const [editingTagAdminOnly, setEditingTagAdminOnly] = useState(false);
   const [draggedTagInfo, setDraggedTagInfo] = useState<{
-    category: 'roleTags' | 'skillTags' | 'relationTags' | 'groupTags';
+    category: 'roleTags' | 'skillTags' | 'interestTags' | 'relationTags' | 'groupTags';
     index: number;
   } | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -102,13 +106,20 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
 
   const q = searchQuery.trim().toLowerCase();
 
-  // 人物リスト（ロール・所属バッジ付き）
+  // 人物リスト（ロール・所属・チャレンジ・関心バッジ付き）
   const filteredPeople = currentBundle.people.filter((p) => {
     if (!q) return true;
     if (p.displayName.toLowerCase().includes(q)) return true;
+    if ((p.currentChallenge || '').toLowerCase().includes(q)) return true;
     const roleMatch = p.globalRoleIds.some((rid) =>
       currentBundle.project.roleTags
         .find((t) => t.id === rid)
+        ?.name.toLowerCase()
+        .includes(q)
+    );
+    const interestMatch = (p.interestIds ?? []).some((iid) =>
+      (currentBundle.project.interestTags ?? [])
+        .find((t) => t.id === iid)
         ?.name.toLowerCase()
         .includes(q)
     );
@@ -122,9 +133,12 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
             ?.name.toLowerCase()
             .includes(q)
         );
-        return grp?.name.toLowerCase().includes(q) || grpRoleMatch;
+        return (
+          (grp && formatGroupHierarchyName(grp, currentBundle.groups).toLowerCase().includes(q)) ||
+          grpRoleMatch
+        );
       });
-    return roleMatch || memMatch;
+    return roleMatch || interestMatch || memMatch;
   });
 
   // 大グループと配下小グループの階層構造
@@ -146,8 +160,10 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
       id: generateUnfathomableId('tag'),
       name: newTagName.trim().slice(0, 40),
       color: newTagColor,
+      ...(newTagCategory === 'roleTags' && newTagAdminOnly ? { adminOnly: true } : {}),
     });
     setNewTagName('');
+    setNewTagAdminOnly(false);
   };
 
   return (
@@ -411,6 +427,29 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                                     />
                                   </span>
                                 )}
+                                {resolved.linkStatus === 'unlinked' && (
+                                  <span
+                                    title="Googleアカウント未連携の仮カード"
+                                    className="rounded bg-slate-100 border border-slate-200 px-1 py-0.2 text-[9px] font-bold text-slate-500 shrink-0"
+                                  >
+                                    仮
+                                  </span>
+                                )}
+                                {resolved.availabilityStatus === 'open' && (
+                                  <span title="イベント誘ってOK・相談歓迎" className="text-[10px]">
+                                    🟢
+                                  </span>
+                                )}
+                                {resolved.availabilityStatus === 'interested' && (
+                                  <span title="テーマ次第で参加したい" className="text-[10px]">
+                                    🟡
+                                  </span>
+                                )}
+                                {resolved.availabilityStatus === 'busy' && (
+                                  <span title="今は集中・多忙期" className="text-[10px]">
+                                    🟠
+                                  </span>
+                                )}
                               </div>
 
                               {/* 全体ロールバッジ */}
@@ -464,7 +503,15 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                           </div>
                         </div>
 
-                        {/* 所属先ごとのロール一覧（メイン情報としてカード下部に常時表示） */}
+                        {/* 今これにチャレンジ中！（あれば表示） */}
+                        {resolved.currentChallenge && (
+                          <div className="flex items-center gap-1 rounded-md bg-orange-50/80 border border-orange-200/70 px-2 py-1 text-[10px] font-bold text-orange-900">
+                            <Flame size={11} className="text-orange-500 shrink-0" />
+                            <span className="truncate">{resolved.currentChallenge}</span>
+                          </div>
+                        )}
+
+                        {/* 所属先ごとのロール一覧（大グループ ＞ 小グループ表記） */}
                         {personMems.length > 0 && (
                           <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-100">
                             {personMems.map(({ grp, roles }, idx) => (
@@ -476,7 +523,9 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                                   className="w-1.5 h-1.5 rounded-full"
                                   style={{ backgroundColor: grp!.color }}
                                 />
-                                <span>{grp!.name}:</span>
+                                <span>
+                                  {formatGroupHierarchyName(grp!, currentBundle.groups)}:
+                                </span>
                                 {roles.length > 0 ? (
                                   roles.map((r) =>
                                     r ? (
@@ -598,7 +647,7 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                             >
                               <Eye size={13} />
                             </button>
-                            {permissions.isEditor && (
+                            {permissions.isEditor ? (
                               <>
                                 <button
                                   type="button"
@@ -623,6 +672,20 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                                   <Pencil size={13} />
                                 </button>
                               </>
+                            ) : (
+                              canEditGroup(actor, lg, currentBundle) && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenGroupEditor(lg.id);
+                                  }}
+                                  className="rounded-lg border border-indigo-200 bg-indigo-50 p-1.5 text-indigo-700 hover:bg-indigo-100"
+                                  title="グループオーナーとして編集"
+                                >
+                                  <Pencil size={13} />
+                                </button>
+                              )
                             )}
                           </div>
                         </div>
@@ -663,7 +726,7 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                                     >
                                       <Eye size={12} />
                                     </button>
-                                    {permissions.isEditor && (
+                                    {canEditGroup(actor, sg, currentBundle) && (
                                       <button
                                         type="button"
                                         onClick={(e) => {
@@ -700,9 +763,14 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                   className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800"
                 >
                   <GitCommitHorizontal size={15} className="text-indigo-600" />
-                  <span>関係性</span>
+                  <span>グループ関係性</span>
                   <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
-                    {currentBundle.relationships.length}関係
+                    {
+                      currentBundle.relationships.filter(
+                        (r) => !(r.sourceKind === 'person' && r.targetKind === 'person')
+                      ).length
+                    }
+                    関係
                   </span>
                 </button>
 
@@ -721,7 +789,9 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
 
               {!collapsedSections['relations'] && (
                 <div className="p-2.5 space-y-2">
-                  {currentBundle.relationships.map((rel) => {
+                  {currentBundle.relationships
+                    .filter((r) => !(r.sourceKind === 'person' && r.targetKind === 'person'))
+                    .map((rel) => {
                     const srcEntity =
                       rel.sourceKind === 'person'
                         ? currentBundle.people.find((p) => p.id === rel.sourceId)
@@ -832,6 +902,7 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                           e.target.value as
                             | 'roleTags'
                             | 'skillTags'
+                            | 'interestTags'
                             | 'relationTags'
                             | 'groupTags'
                         )
@@ -840,6 +911,7 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                     >
                       <option value="roleTags">役割・ロールタグ</option>
                       <option value="skillTags">スキルタグ</option>
+                      <option value="interestTags">関心・テーマタグ</option>
                       <option value="relationTags">関係タグ</option>
                       <option value="groupTags">グループタグ</option>
                     </select>
@@ -866,6 +938,17 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                       追加
                     </button>
                   </div>
+                  {newTagCategory === 'roleTags' && (
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newTagAdminOnly}
+                        onChange={(e) => setNewTagAdminOnly(e.target.checked)}
+                      />
+                      <Lock size={11} className="text-amber-600" />
+                      役職保護（管理者・グループオーナーのみ付与可／一般の勝手な自称を防止）
+                    </label>
+                  )}
                 </form>
               )}
 
@@ -873,19 +956,22 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                 [
                   { key: 'roleTags', title: '役割・ロールタグ（全体＆所属先別）' },
                   { key: 'skillTags', title: 'スキルタグ' },
+                  { key: 'interestTags', title: '関心・やってみたいテーマタグ' },
                   { key: 'relationTags', title: '関係タグ' },
                   { key: 'groupTags', title: 'グループタグ' },
                 ] as const
-              ).map((cat) => (
+              ).map((cat) => {
+                const catTags = currentBundle.project[cat.key] ?? [];
+                return (
                 <div key={cat.key} className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <h4 className="text-[11px] font-bold text-slate-500">{cat.title}</h4>
-                    {permissions.isEditor && currentBundle.project[cat.key].length > 1 && (
+                    {permissions.isEditor && catTags.length > 1 && (
                       <span className="text-[10px] text-slate-400">ドラッグで並び替え可</span>
                     )}
                   </div>
                   <div className="space-y-1">
-                    {currentBundle.project[cat.key].map((tag, idx) => {
+                    {catTags.map((tag, idx) => {
                       const isDragging =
                         draggedTagInfo?.category === cat.key && draggedTagInfo.index === idx;
                       const isDragOver =
@@ -924,7 +1010,7 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                               setDragOverIndex(null);
                               return;
                             }
-                            const list = [...currentBundle.project[cat.key]];
+                            const list = [...catTags];
                             const [moved] = list.splice(draggedTagInfo.index, 1);
                             list.splice(idx, 0, moved);
                             await reorderTags(cat.key, list);
@@ -963,6 +1049,9 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                                         ...tag,
                                         name: editingTagName.trim().slice(0, 40),
                                         color: editingTagColor,
+                                        ...(cat.key === 'roleTags'
+                                          ? { adminOnly: editingTagAdminOnly }
+                                          : {}),
                                       });
                                     }
                                     setEditingTagId(null);
@@ -973,6 +1062,19 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                                 autoFocus
                                 className="flex-1 min-w-0 rounded border border-indigo-400 px-2 py-0.5 text-xs focus:outline-none"
                               />
+                              {cat.key === 'roleTags' && (
+                                <label
+                                  title="管理者・グループオーナーのみ付与可"
+                                  className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-700 shrink-0 cursor-pointer"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={editingTagAdminOnly}
+                                    onChange={(e) => setEditingTagAdminOnly(e.target.checked)}
+                                  />
+                                  <Lock size={10} />
+                                </label>
+                              )}
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -981,6 +1083,9 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                                       ...tag,
                                       name: editingTagName.trim().slice(0, 40),
                                       color: editingTagColor,
+                                      ...(cat.key === 'roleTags'
+                                        ? { adminOnly: editingTagAdminOnly }
+                                        : {}),
                                     });
                                   }
                                   setEditingTagId(null);
@@ -1013,6 +1118,14 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                                   style={{ backgroundColor: tag.color }}
                                 />
                                 <span className="font-bold text-slate-800 truncate">{tag.name}</span>
+                                {cat.key === 'roleTags' && tag.adminOnly && (
+                                  <span
+                                    title="役職保護：管理者・グループオーナーのみ付与可"
+                                    className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1 py-0.2 text-[9px] font-bold text-amber-800 shrink-0"
+                                  >
+                                    <Lock size={9} /> 保護
+                                  </span>
+                                )}
                               </div>
                               {permissions.isEditor && (
                                 <div className="flex items-center gap-1 shrink-0">
@@ -1022,6 +1135,7 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                                       setEditingTagId(tag.id);
                                       setEditingTagName(tag.name);
                                       setEditingTagColor(tag.color);
+                                      setEditingTagAdminOnly(Boolean(tag.adminOnly));
                                     }}
                                     className="p-1 text-slate-400 hover:text-indigo-600 rounded"
                                     title="タグ編集（名称・カラー変更）"
@@ -1045,7 +1159,8 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
                     })}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </section>
           )}
         </div>

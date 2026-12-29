@@ -160,11 +160,15 @@ export function parseAndValidateYamlBackup(
       id: g.id,
       projectId: targetProjectId,
       name: g.name.slice(0, 80),
+      shortName: typeof g.shortName === 'string' ? g.shortName.slice(0, 16) : '',
       kind: g.kind === 'small' ? 'small' : 'large',
       parentGroupId: g.kind === 'small' ? g.parentGroupId : null,
       color: typeof g.color === 'string' ? g.color : '#4f46e5',
       description: typeof g.description === 'string' ? g.description.slice(0, 500) : '',
       tags: Array.isArray(g.tags) ? g.tags.filter((t): t is string => typeof t === 'string') : [],
+      links: Array.isArray(g.links) ? g.links : [],
+      ownerUids: Array.isArray(g.ownerUids) ? g.ownerUids : [],
+      googleCalendarId: typeof g.googleCalendarId === 'string' ? g.googleCalendarId.slice(0, 300) : '',
       iconId: typeof g.iconId === 'string' ? g.iconId : null,
       iconRevision: typeof g.iconRevision === 'number' ? g.iconRevision : 0,
       avatarPreset: typeof g.avatarPreset === 'string' ? g.avatarPreset : 'building',
@@ -267,7 +271,10 @@ export function parseAndValidateYamlBackup(
     name: typeof d.name === 'string' && d.name.trim() ? d.name.slice(0, 80) : `図 ${idx + 1}`,
     description: typeof d.description === 'string' ? d.description.slice(0, 500) : '',
     viewMode:
-      d.viewMode === 'people' || d.viewMode === 'groups' || d.viewMode === 'mixed'
+      d.viewMode === 'people' ||
+      d.viewMode === 'groups' ||
+      d.viewMode === 'mixed' ||
+      d.viewMode === 'calendar'
         ? d.viewMode
         : 'mixed',
     nodeStyle: d.nodeStyle === 'compact' ? 'compact' : 'card',

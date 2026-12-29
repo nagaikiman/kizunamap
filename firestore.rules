@@ -75,6 +75,26 @@ service cloud.firestore {
       return isProjectAdmin(projectId);
     }
 
+    // グループオーナー判定（そのグループ、または小グループの場合は親大グループの ownerUids に含まれる）
+    function isGroupOwner(projectId, groupId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/projects/$(projectId)/groups/$(groupId))
+        && (
+          (
+            'ownerUids' in get(/databases/$(database)/documents/projects/$(projectId)/groups/$(groupId)).data
+            && get(/databases/$(database)/documents/projects/$(projectId)/groups/$(groupId)).data.ownerUids is list
+            && request.auth.uid in get(/databases/$(database)/documents/projects/$(projectId)/groups/$(groupId)).data.ownerUids
+          )
+          || (
+            get(/databases/$(database)/documents/projects/$(projectId)/groups/$(groupId)).data.kind == 'small'
+            && get(/databases/$(database)/documents/projects/$(projectId)/groups/$(groupId)).data.parentGroupId is string
+            && exists(/databases/$(database)/documents/projects/$(projectId)/groups/$(get(/databases/$(database)/documents/projects/$(projectId)/groups/$(groupId)).data.parentGroupId))
+            && 'ownerUids' in get(/databases/$(database)/documents/projects/$(projectId)/groups/$(get(/databases/$(database)/documents/projects/$(projectId)/groups/$(groupId)).data.parentGroupId)).data
+            && request.auth.uid in get(/databases/$(database)/documents/projects/$(projectId)/groups/$(get(/databases/$(database)/documents/projects/$(projectId)/groups/$(groupId)).data.parentGroupId)).data.ownerUids
+          )
+        );
+    }
+
     // プロジェクト閲覧権限（公開プロジェクトは誰でも、非公開は管理者・許可編集者のみ）
     function canReadProject(projectId) {
       return isProjectPublic(projectId) || isProjectEditor(projectId);
@@ -148,7 +168,7 @@ service cloud.firestore {
                     && request.auth.uid == uid
                     && request.resource.data.keys().hasOnly([
                       'ownerUid', 'displayName', 'bio', 'links', 'isPublic',
-                      'iconRevision', 'avatarPreset', 'updatedAt'
+                      'iconRevision', 'avatarPreset', 'currentChallenge', 'availabilityStatus', 'updatedAt'
                     ])
                     && request.resource.data.ownerUid == uid
                     && request.resource.data.displayName is string
@@ -169,7 +189,7 @@ service cloud.firestore {
                     && request.resource.data.ownerUid == resource.data.ownerUid
                     && request.resource.data.keys().hasOnly([
                       'ownerUid', 'displayName', 'bio', 'links', 'isPublic',
-                      'iconRevision', 'avatarPreset', 'updatedAt'
+                      'iconRevision', 'avatarPreset', 'currentChallenge', 'availabilityStatus', 'updatedAt'
                     ])
                     && request.resource.data.displayName is string
                     && request.resource.data.displayName.size() >= 1
@@ -261,8 +281,8 @@ service cloud.firestore {
       allow create: if isOperator()
                     && request.resource.data.keys().hasOnly([
                       'id', 'name', 'description', 'ownerUid', 'isPublic',
-                      'roleTags', 'skillTags', 'relationTags', 'groupTags',
-                      'adminUids', 'createdAt', 'updatedAt'
+                      'roleTags', 'skillTags', 'interestTags', 'relationTags', 'groupTags',
+                      'adminUids', 'allowPublicPersonRelations', 'createdAt', 'updatedAt'
                     ])
                     && request.resource.data.id == projectId
                     && request.resource.data.ownerUid == request.auth.uid
@@ -281,8 +301,8 @@ service cloud.firestore {
       allow update: if isProjectAdmin(projectId)
                     && request.resource.data.keys().hasOnly([
                       'id', 'name', 'description', 'ownerUid', 'isPublic',
-                      'roleTags', 'skillTags', 'relationTags', 'groupTags',
-                      'adminUids', 'createdAt', 'updatedAt'
+                      'roleTags', 'skillTags', 'interestTags', 'relationTags', 'groupTags',
+                      'adminUids', 'allowPublicPersonRelations', 'createdAt', 'updatedAt'
                     ])
                     && request.resource.data.id == resource.data.id
                     && request.resource.data.ownerUid == resource.data.ownerUid
@@ -325,34 +345,75 @@ service cloud.firestore {
       match /groups/{groupId} {
         allow read: if canReadProject(projectId);
 
-        allow create, update: if isProjectEditor(projectId)
-                              && request.resource.data.keys().hasOnly([
-                                'id', 'projectId', 'name', 'kind', 'parentGroupId',
-                                'color', 'description', 'tags', 'iconId', 'iconRevision',
-                                'avatarPreset', 'order', 'updatedAt'
-                              ])
-                              && request.resource.data.id == groupId
-                              && request.resource.data.projectId == projectId
-                              && request.resource.data.name is string
-                              && request.resource.data.name.size() >= 1
-                              && request.resource.data.name.size() <= 80
-                              && request.resource.data.kind in ['large', 'small']
-                              && (
-                                (request.resource.data.kind == 'large' && request.resource.data.parentGroupId == null)
-                                || (
-                                  request.resource.data.kind == 'small'
-                                  && request.resource.data.parentGroupId is string
-                                  && request.resource.data.parentGroupId != groupId
-                                  && exists(/databases/$(database)/documents/projects/$(projectId)/groups/$(request.resource.data.parentGroupId))
-                                  && get(/databases/$(database)/documents/projects/$(projectId)/groups/$(request.resource.data.parentGroupId)).data.kind == 'large'
-                                )
-                              )
-                              && request.resource.data.color is string
-                              && request.resource.data.color.size() <= 30
-                              && request.resource.data.description is string
-                              && request.resource.data.description.size() <= 500
-                              && request.resource.data.tags is list;
+        allow create: if isProjectEditor(projectId)
+                      && request.resource.data.keys().hasOnly([
+                        'id', 'projectId', 'name', 'shortName', 'kind', 'parentGroupId',
+                        'color', 'description', 'tags', 'links', 'ownerUids', 'googleCalendarId',
+                        'iconId', 'iconRevision', 'avatarPreset', 'order', 'updatedAt'
+                      ])
+                      && request.resource.data.id == groupId
+                      && request.resource.data.projectId == projectId
+                      && request.resource.data.name is string
+                      && request.resource.data.name.size() >= 1
+                      && request.resource.data.name.size() <= 80
+                      && request.resource.data.kind in ['large', 'small']
+                      && (
+                        (request.resource.data.kind == 'large' && request.resource.data.parentGroupId == null)
+                        || (
+                          request.resource.data.kind == 'small'
+                          && request.resource.data.parentGroupId is string
+                          && request.resource.data.parentGroupId != groupId
+                          && exists(/databases/$(database)/documents/projects/$(projectId)/groups/$(request.resource.data.parentGroupId))
+                          && get(/databases/$(database)/documents/projects/$(projectId)/groups/$(request.resource.data.parentGroupId)).data.kind == 'large'
+                        )
+                      )
+                      && request.resource.data.color is string
+                      && request.resource.data.color.size() <= 30
+                      && request.resource.data.description is string
+                      && request.resource.data.description.size() <= 500
+                      && request.resource.data.tags is list;
 
+        allow update: if (
+                        isProjectEditor(projectId)
+                        || (
+                          isGroupOwner(projectId, groupId)
+                          && request.resource.data.kind == resource.data.kind
+                          && request.resource.data.parentGroupId == resource.data.parentGroupId
+                          && (
+                            !('ownerUids' in request.resource.data)
+                            || (!('ownerUids' in resource.data) && request.resource.data.ownerUids.size() == 0)
+                            || ('ownerUids' in resource.data && request.resource.data.ownerUids == resource.data.ownerUids)
+                          )
+                        )
+                      )
+                      && request.resource.data.keys().hasOnly([
+                        'id', 'projectId', 'name', 'shortName', 'kind', 'parentGroupId',
+                        'color', 'description', 'tags', 'links', 'ownerUids', 'googleCalendarId',
+                        'iconId', 'iconRevision', 'avatarPreset', 'order', 'updatedAt'
+                      ])
+                      && request.resource.data.id == groupId
+                      && request.resource.data.projectId == projectId
+                      && request.resource.data.name is string
+                      && request.resource.data.name.size() >= 1
+                      && request.resource.data.name.size() <= 80
+                      && request.resource.data.kind in ['large', 'small']
+                      && request.resource.data.color is string
+                      && request.resource.data.color.size() <= 30
+                      && request.resource.data.description is string
+                      && request.resource.data.description.size() <= 500
+                      && request.resource.data.tags is list;
+
+        allow delete: if isProjectEditor(projectId);
+      }
+
+      // -----------------------------------------------------------------------
+      // 4-2B. グループ限定詳細（ログインメンバー限定リンク：Slack/Discord等）
+      // (/projects/{projectId}/groupPrivateDetails/{groupId})
+      // - 未ログインの閲覧者からは完全に秘匿（ログイン済みメンバーのみ読み取り可）
+      // -----------------------------------------------------------------------
+      match /groupPrivateDetails/{groupId} {
+        allow read: if isSignedIn() && canReadProject(projectId);
+        allow create, update: if isProjectEditor(projectId) || isGroupOwner(projectId, groupId);
         allow delete: if isProjectEditor(projectId);
       }
 
@@ -368,6 +429,7 @@ service cloud.firestore {
 
         allow create: if request.resource.data.keys().hasOnly([
                         'id', 'projectId', 'displayName', 'globalRoleIds', 'skillIds',
+                        'interestIds', 'currentChallenge', 'availabilityStatus',
                         'color', 'projectMemo', 'linkedUid', 'activeInvitationId',
                         'tempIconId', 'tempIconRevision', 'avatarPreset', 'updatedAt'
                       ])
@@ -395,6 +457,7 @@ service cloud.firestore {
 
         allow update: if request.resource.data.keys().hasOnly([
                         'id', 'projectId', 'displayName', 'globalRoleIds', 'skillIds',
+                        'interestIds', 'currentChallenge', 'availabilityStatus',
                         'color', 'projectMemo', 'linkedUid', 'activeInvitationId',
                         'tempIconId', 'tempIconRevision', 'avatarPreset', 'updatedAt'
                       ])
@@ -504,6 +567,7 @@ service cloud.firestore {
                               && request.resource.data.projectId == projectId
                               && request.resource.data.sourceKind in ['person', 'group']
                               && request.resource.data.targetKind in ['person', 'group']
+                              && !(request.resource.data.sourceKind == 'person' && request.resource.data.targetKind == 'person')
                               && (
                                 (request.resource.data.sourceKind == 'person' && exists(/databases/$(database)/documents/projects/$(projectId)/people/$(request.resource.data.sourceId)))
                                 || (request.resource.data.sourceKind == 'group' && exists(/databases/$(database)/documents/projects/$(projectId)/groups/$(request.resource.data.sourceId)))
@@ -562,7 +626,7 @@ service cloud.firestore {
                               && request.resource.data.name.size() <= 80
                               && request.resource.data.description is string
                               && request.resource.data.description.size() <= 500
-                              && request.resource.data.viewMode in ['people', 'groups', 'mixed']
+                              && request.resource.data.viewMode in ['people', 'groups', 'mixed', 'calendar']
                               && request.resource.data.nodeStyle in ['card', 'compact']
                               && request.resource.data.nodePositions is map
                               && request.resource.data.collapsedGroupIds is list;
@@ -676,6 +740,14 @@ service cloud.firestore {
                     );
 
       allow delete: if isSignedIn() && isProjectAdmin(resource.data.projectId);
+    }
+
+    // =========================================================================
+    // 6. 自分だけの関係性メモ (/userPrivateNotes/{uid}/personNotes/{targetPersonId})
+    // - 完全に所有者UID本人のみ読み書き・削除可能（プロジェクトオーナー・管理者でも不可）
+    // =========================================================================
+    match /userPrivateNotes/{uid}/personNotes/{targetPersonId} {
+      allow read, write: if isSignedIn() && request.auth.uid == uid;
     }
   }
 }

@@ -3,6 +3,7 @@ import { Handle, NodeResizer, Position, type NodeProps } from '@xyflow/react';
 import {
   ChevronDown,
   ChevronRight,
+  Flame,
   Lock,
   UserCheck,
   Users,
@@ -193,8 +194,33 @@ export const ScopedPersonFlowNode: React.FC<NodeProps> = ({ data }) => {
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-xs font-extrabold text-slate-900 break-words leading-tight">
-            {resolved.effectiveDisplayName}
+          <div className="flex items-center gap-1 flex-wrap">
+            <span className="text-xs font-extrabold text-slate-900 break-words leading-tight">
+              {resolved.effectiveDisplayName}
+            </span>
+            {resolved.linkStatus === 'unlinked' && (
+              <span
+                title="Googleアカウント未連携の仮カード"
+                className="rounded bg-slate-100 border border-slate-200 px-1 text-[8px] font-bold text-slate-500"
+              >
+                仮
+              </span>
+            )}
+            {resolved.availabilityStatus === 'open' && (
+              <span title="イベント誘ってOK・相談歓迎" className="text-[10px]">
+                🟢
+              </span>
+            )}
+            {resolved.availabilityStatus === 'interested' && (
+              <span title="テーマ次第で参加したい" className="text-[10px]">
+                🟡
+              </span>
+            )}
+            {resolved.availabilityStatus === 'busy' && (
+              <span title="今は集中・多忙期" className="text-[10px]">
+                🟠
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -215,6 +241,17 @@ export const ScopedPersonFlowNode: React.FC<NodeProps> = ({ data }) => {
           <span className="text-[10px] font-semibold text-slate-400">役割未設定（メンバー）</span>
         )}
       </div>
+
+      {/* 今これにチャレンジ中！（1行コンパクト表示） */}
+      {resolved.currentChallenge && (
+        <div
+          title={`今チャレンジ中: ${resolved.currentChallenge}`}
+          className="mt-1.5 flex items-center gap-1 rounded bg-orange-50 border border-orange-200/70 px-1.5 py-0.5 text-[9px] font-bold text-orange-900"
+        >
+          <Flame size={10} className="text-orange-500 shrink-0" />
+          <span className="truncate">{resolved.currentChallenge}</span>
+        </div>
+      )}
     </div>
   );
 };
@@ -441,6 +478,10 @@ export interface GroupContainerNodeData extends Record<string, unknown> {
   hasChildren: boolean;
   showHandles?: boolean;
   canResize?: boolean;
+  onResizingGroup?: (
+    groupId: string,
+    box: { x: number; y: number; width: number; height: number }
+  ) => void;
   onResizeGroup?: (
     groupId: string,
     box: { x: number; y: number; width: number; height: number }
@@ -529,6 +570,8 @@ export const GroupFlowNode: React.FC<NodeProps> = ({ data }) => {
         isVisible={Boolean(canResize) && isHighlighted}
         minWidth={150}
         minHeight={80}
+        maxWidth={2600}
+        maxHeight={2000}
         lineStyle={{ borderWidth: 6, borderColor: 'rgba(79,70,229,0.35)' }}
         handleStyle={{
           width: 10,
@@ -537,6 +580,14 @@ export const GroupFlowNode: React.FC<NodeProps> = ({ data }) => {
           backgroundColor: '#4f46e5',
           border: '1px solid #ffffff',
         }}
+        onResize={(_e, params) =>
+          d.onResizingGroup?.(group.id, {
+            x: params.x,
+            y: params.y,
+            width: params.width,
+            height: params.height,
+          })
+        }
         onResizeEnd={(_e, params) =>
           d.onResizeGroup?.(group.id, {
             x: params.x,

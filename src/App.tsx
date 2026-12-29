@@ -9,6 +9,7 @@ import { PersonProfileModal } from './components/modals/PersonProfileModal';
 import { GroupDetailModal } from './components/modals/GroupDetailModal';
 import {
   GroupEditorModal,
+  MembershipQuickEditorModal,
   PersonEditorModal,
   RelationshipEditorModal,
 } from './components/modals/EntityEditorModals';
@@ -38,7 +39,19 @@ const KizunaMapWorkspace: React.FC = () => {
   const [mobileView, setMobileView] = useState<'canvas' | 'sidebar'>('canvas');
 
   // モーダル制御
-  const [profileModalPersonId, setProfileModalPersonId] = useState<string | null>(null);
+  const [profileModalTarget, setProfileModalTarget] = useState<{
+    personId: string;
+    initialEditPrivateNote?: boolean;
+    initialPrivateNoteHandles?: {
+      sourceHandle?: HandleSide | null;
+      targetHandle?: HandleSide | null;
+    } | null;
+  } | null>(null);
+  const [membershipQuickTarget, setMembershipQuickTarget] = useState<{
+    membershipId?: string | null;
+    personId: string;
+    groupId: string;
+  } | null>(null);
   const [groupDetailModalId, setGroupDetailModalId] = useState<string | null>(null);
   const [personEditorTargetId, setPersonEditorTargetId] = useState<string | null | undefined>(
     undefined
@@ -68,7 +81,7 @@ const KizunaMapWorkspace: React.FC = () => {
       <div className="flex flex-col h-screen bg-slate-100">
         <TopHeaderBar
           onOpenAdminSettings={(t) => setAdminModalTab(t || 'project')}
-          onOpenSelfProfileModal={(pid) => setProfileModalPersonId(pid)}
+          onOpenSelfProfileModal={(pid) => setProfileModalTarget({ personId: pid })}
         />
         <div
           className="flex-1 flex items-center justify-center p-6"
@@ -115,7 +128,7 @@ const KizunaMapWorkspace: React.FC = () => {
       <div className="flex flex-col h-screen bg-slate-100">
         <TopHeaderBar
           onOpenAdminSettings={(t) => setAdminModalTab(t || 'project')}
-          onOpenSelfProfileModal={(pid) => setProfileModalPersonId(pid)}
+          onOpenSelfProfileModal={(pid) => setProfileModalTarget({ personId: pid })}
         />
         <div
           className="flex-1 flex items-center justify-center p-6"
@@ -164,7 +177,7 @@ const KizunaMapWorkspace: React.FC = () => {
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-50">
       <TopHeaderBar
         onOpenAdminSettings={(t) => setAdminModalTab(t || 'project')}
-        onOpenSelfProfileModal={(pid) => setProfileModalPersonId(pid)}
+        onOpenSelfProfileModal={(pid) => setProfileModalTarget({ personId: pid })}
         onOpenSelfPersonCreator={() => setPersonEditorTargetId(null)}
       />
 
@@ -208,7 +221,7 @@ const KizunaMapWorkspace: React.FC = () => {
             onChangeSearchQuery={setSearchQuery}
             selectedEntityKey={selectedEntityKey}
             onSelectEntityKey={setSelectedEntityKey}
-            onOpenPersonProfile={(pid) => setProfileModalPersonId(pid)}
+            onOpenPersonProfile={(pid) => setProfileModalTarget({ personId: pid })}
             onOpenPersonEditor={(pid) => setPersonEditorTargetId(pid ?? null)}
             onOpenGroupDetail={(gid) => setGroupDetailModalId(gid)}
             onOpenGroupEditor={(gid, defaultParent) =>
@@ -230,8 +243,19 @@ const KizunaMapWorkspace: React.FC = () => {
           <CorrelationCanvas
             selectedEntityKey={selectedEntityKey}
             onSelectEntityKey={setSelectedEntityKey}
-            onOpenPersonProfile={(pid) => setProfileModalPersonId(pid)}
+            onOpenPersonProfile={(pid) => setProfileModalTarget({ personId: pid })}
+            onOpenPrivateNoteEditor={(pid, handles) =>
+              setProfileModalTarget({
+                personId: pid,
+                initialEditPrivateNote: true,
+                initialPrivateNoteHandles: handles ?? null,
+              })
+            }
+            onOpenMembershipQuickEditor={(membershipId, personId, groupId) =>
+              setMembershipQuickTarget({ membershipId, personId, groupId })
+            }
             onOpenGroupDetail={(gid) => setGroupDetailModalId(gid)}
+            onOpenGroupEditor={(gid) => setGroupEditorTarget({ groupId: gid })}
             onOpenRelationshipEditor={(relId, src, tgt, srcHandle, tgtHandle) =>
               setRelEditorTarget({
                 relId: relId ?? null,
@@ -247,11 +271,22 @@ const KizunaMapWorkspace: React.FC = () => {
       </main>
 
       {/* 各種詳細・編集モーダル */}
-      {profileModalPersonId && (
+      {profileModalTarget && (
         <PersonProfileModal
-          personId={profileModalPersonId}
-          onClose={() => setProfileModalPersonId(null)}
+          personId={profileModalTarget.personId}
+          initialEditPrivateNote={profileModalTarget.initialEditPrivateNote}
+          initialPrivateNoteHandles={profileModalTarget.initialPrivateNoteHandles ?? undefined}
+          onClose={() => setProfileModalTarget(null)}
           onEditPersonProjectFields={(pid) => setPersonEditorTargetId(pid)}
+        />
+      )}
+
+      {membershipQuickTarget && (
+        <MembershipQuickEditorModal
+          membershipId={membershipQuickTarget.membershipId}
+          personId={membershipQuickTarget.personId}
+          groupId={membershipQuickTarget.groupId}
+          onClose={() => setMembershipQuickTarget(null)}
         />
       )}
 
@@ -259,7 +294,7 @@ const KizunaMapWorkspace: React.FC = () => {
         <GroupDetailModal
           groupId={groupDetailModalId}
           onClose={() => setGroupDetailModalId(null)}
-          onSelectPerson={(pid) => setProfileModalPersonId(pid)}
+          onSelectPerson={(pid) => setProfileModalTarget({ personId: pid })}
           onEditGroup={(gid) => setGroupEditorTarget({ groupId: gid })}
         />
       )}

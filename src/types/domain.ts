@@ -5,18 +5,42 @@
 
 export type PermissionRole = 'admin' | 'editor' | 'self_only' | 'viewer' | 'anonymous';
 
-export type DiagramViewMode = 'mixed' | 'people' | 'groups';
+export type DiagramViewMode = 'mixed' | 'people' | 'groups' | 'calendar';
 export type NodeDisplayStyle = 'card' | 'compact';
 
 export interface TagItem {
   id: string;
   name: string;
   color: string;
+  /** true の場合、プロジェクト管理者または該当グループオーナーのみ付与・解除可能（役職自称防止） */
+  adminOnly?: boolean;
 }
+
+export type AvailabilityStatus = 'open' | 'interested' | 'busy' | 'unset';
 
 export interface ProfileLink {
   label: string; // 最大50文字
   url: string;   // http:// or https://, 最大2048文字
+}
+
+export interface GroupLink extends ProfileLink {
+  /** public: 全員に公開 / members_only: ログイン済みメンバー限定（Slack/Discord招待等） */
+  visibility: 'public' | 'members_only';
+}
+
+/**
+ * 自分だけの関係性メモ（VRChat風・完全プライベート）
+ * (/userPrivateNotes/{ownerUid}/personNotes/{targetPersonId})
+ * - 完全に所有者本人のみ閲覧・編集可能（管理者・オーナーであっても他人のメモは閲覧不可）
+ */
+export interface PrivatePersonNote {
+  targetPersonId: string;
+  memo: string; // 最大400文字
+  tags: string[]; // 自分用ショートタグ
+  /** キャンバス上の自分→相手矢印の結合ハンドル位置（本人専用） */
+  sourceHandle?: HandleSide | null;
+  targetHandle?: HandleSide | null;
+  updatedAt: string;
 }
 
 /**
@@ -33,6 +57,10 @@ export interface UserProfile {
   isPublic: boolean;
   iconRevision: number;
   avatarPreset: string;
+  /** 今これにチャレンジ中！（最大140文字） */
+  currentChallenge?: string;
+  /** イベント参加・声かけステータス */
+  availabilityStatus?: AvailabilityStatus;
   updatedAt: string;
 }
 
@@ -84,9 +112,12 @@ export interface Project {
   isPublic: boolean;
   roleTags: TagItem[];     // 全体役割・所属役割タグ
   skillTags: TagItem[];    // スキルタグ
+  interestTags?: TagItem[]; // 関心・やってみたいテーマタグ
   relationTags: TagItem[]; // 関係タグ
   groupTags: TagItem[];    // グループタグ
   adminUids?: string[];    // プロフィール（UID）から任命されたプロジェクト管理者UID一覧
+  /** 個人間の公開関係線を許可するか（false の場合、個人間は自分だけのプライベートメモ中心で運用） */
+  allowPublicPersonRelations?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -112,11 +143,21 @@ export interface Group {
   id: string;
   projectId: string;
   name: string;
+  /** プルダウン等の狭い枠で使うグループ略称（任意・最大16文字） */
+  shortName?: string;
   kind: 'large' | 'small';
   parentGroupId: string | null;
   color: string;
   description: string;
   tags: string[]; // groupTags の ID
+  /** 全員公開のグループ外部リンク（Connpass / ポータルサイト等、最大5個） */
+  links?: GroupLink[];
+  /** ログインメンバー限定の外部リンク（Slack / Discord 招待等、Firestore上は別コレクション保護） */
+  memberLinks?: GroupLink[];
+  /** グループオーナーのUID一覧（このグループのプロフ・リンク・説明を編集可能） */
+  ownerUids?: string[];
+  /** グループの公開GoogleカレンダーID（例: xxxx@group.calendar.google.com） */
+  googleCalendarId?: string;
   iconId: string | null;
   iconRevision: number;
   avatarPreset: string;
@@ -135,6 +176,9 @@ export interface Person {
   displayName: string;       // プロジェクト上の表示名
   globalRoleIds: string[];   // 全体での役割・肩書（複数）
   skillIds: string[];        // スキル（複数）
+  interestIds?: string[];    // 関心・興味テーマタグ（複数）
+  currentChallenge?: string; // 今これにチャレンジ中！（最大140文字）
+  availabilityStatus?: AvailabilityStatus; // イベント参加・声かけステータス
   color: string;             // 図の表示色
   projectMemo: string;       // プロジェクト用メモ（本人コメントとは別・公開プロジェクトでは公開）
   linkedUid: string | null;  // ひも付け承認済みの本人UID
@@ -204,11 +248,13 @@ export interface DiagramFilterConfig {
   selectedGroupIds?: string[]; // 複数選択フィルタ（未設定時は focusedGroupId を使用）
   selectedRoleIds: string[];
   selectedSkillIds: string[];
+  selectedInterestIds?: string[]; // 関心タグで絞り込み
   selectedRelationTagIds?: string[]; // 関係タグで絞り込み
   showMemberships: boolean;
   showRelationships: boolean;
   showGroupHierarchy: boolean;
   showMixedArrows?: boolean; // 初期画面（所属中心）での矢印表示ON/OFF（デフォルトOFF=false）
+  showPersonGroupEdges?: boolean; // 人物図で「人物↔グループ所属」をエッジ線として表示するON/OFF
 }
 
 export interface Diagram {
