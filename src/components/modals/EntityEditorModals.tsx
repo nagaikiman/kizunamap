@@ -192,9 +192,9 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
     arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[92vh] flex flex-col">
-        <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[92dvh] flex flex-col">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
           <h3 className="text-sm font-extrabold text-slate-800 flex items-center gap-2">
             <UserPlus size={17} className="text-indigo-600" />
             {existing
@@ -212,7 +212,7 @@ export const PersonEditorModal: React.FC<PersonEditorModalProps> = ({ personId, 
           </button>
         </div>
 
-        <form onSubmit={handleSavePerson} className="p-6 overflow-y-auto space-y-5 flex-1">
+        <form onSubmit={handleSavePerson} className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1">
           {isSelfRegistration && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 space-y-1">
               <p className="font-bold">
@@ -920,23 +920,25 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="w-full max-w-xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto">
-        <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-          <h3 className="text-sm font-extrabold text-slate-800 flex items-center gap-2">
-            <Building2 size={17} className="text-indigo-600" />
-            {existing ? `グループの編集: ${existing.name}` : 'グループの新規作成（二階層管理）'}
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[92dvh] flex flex-col">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
+          <h3 className="text-sm font-extrabold text-slate-800 flex items-center gap-2 min-w-0 truncate">
+            <Building2 size={17} className="text-indigo-600 shrink-0" />
+            <span className="truncate">
+              {existing ? `グループの編集: ${existing.name}` : 'グループの新規作成（二階層管理）'}
+            </span>
           </h3>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-200"
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-200 shrink-0"
           >
             <X size={18} />
           </button>
         </div>
 
-        <form onSubmit={handleSaveGroup} className="p-6 space-y-4">
+        <form onSubmit={handleSaveGroup} className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
           {errorMsg && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
               {errorMsg}
@@ -1128,9 +1130,9 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
             {groupLinks.map((link, idx) => (
               <div
                 key={idx}
-                className="grid grid-cols-12 gap-1.5 items-center bg-white p-2 rounded-lg border border-slate-200"
+                className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center bg-white p-2 rounded-lg border border-slate-200"
               >
-                <div className="col-span-3">
+                <div className="sm:col-span-3">
                   <input
                     type="text"
                     placeholder="例: Connpass / Slack"
@@ -1145,7 +1147,7 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
                     className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
                   />
                 </div>
-                <div className="col-span-5">
+                <div className="sm:col-span-5">
                   <input
                     type="url"
                     placeholder="https://..."
@@ -1159,29 +1161,31 @@ export const GroupEditorModal: React.FC<GroupEditorModalProps> = ({
                     className="w-full rounded border border-slate-300 px-2 py-1 text-xs font-mono"
                   />
                 </div>
-                <div className="col-span-3">
-                  <select
-                    value={link.visibility}
-                    onChange={(e) => {
-                      const vis = e.target.value as 'public' | 'members_only';
-                      setGroupLinks((prev) =>
-                        prev.map((item, i) => (i === idx ? { ...item, visibility: vis } : item))
-                      );
-                    }}
-                    className="w-full rounded border border-slate-300 px-1.5 py-1 text-[11px] font-semibold"
-                  >
-                    <option value="public">🌐 全員公開</option>
-                    <option value="members_only">🔒 ログイン限定</option>
-                  </select>
-                </div>
-                <div className="col-span-1 flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setGroupLinks((prev) => prev.filter((_, i) => i !== idx))}
-                    className="p-1 text-rose-500 hover:bg-rose-50 rounded"
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                <div className="flex items-center gap-1.5 sm:contents">
+                  <div className="flex-1 sm:col-span-3">
+                    <select
+                      value={link.visibility}
+                      onChange={(e) => {
+                        const vis = e.target.value as 'public' | 'members_only';
+                        setGroupLinks((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, visibility: vis } : item))
+                        );
+                      }}
+                      className="w-full rounded border border-slate-300 px-1.5 py-1 text-[11px] font-semibold"
+                    >
+                      <option value="public">🌐 全員公開</option>
+                      <option value="members_only">🔒 ログイン限定</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-1 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setGroupLinks((prev) => prev.filter((_, i) => i !== idx))}
+                      className="p-1 text-rose-500 hover:bg-rose-50 rounded"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
@@ -1488,9 +1492,9 @@ export const RelationshipEditorModal: React.FC<RelationshipEditorModalProps> = (
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto">
-        <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[92dvh] flex flex-col">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
           <h3 className="text-sm font-extrabold text-slate-800 flex items-center gap-2">
             <GitCommitHorizontal size={17} className="text-indigo-600" />
             {existing ? '関係線の編集' : '関係線の追加（同じ対象間に複数登録可）'}
@@ -1504,7 +1508,7 @@ export const RelationshipEditorModal: React.FC<RelationshipEditorModalProps> = (
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="p-6 space-y-4">
+        <form onSubmit={handleSave} className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
           {!permissions.isEditor && myLinkedPerson && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
               一般ログインユーザーは、自分自身の人物カード（<strong>{myLinkedPerson.displayName}</strong>）が「接続元」または「接続先」に含まれる関係線を作成・編集できます。
@@ -1520,7 +1524,7 @@ export const RelationshipEditorModal: React.FC<RelationshipEditorModalProps> = (
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5 text-[11px] text-indigo-900">
             公開の関係線はグループ同士（またはグループとの連携）用です。個人同士の関係メモは「つなぐ」で人物同士を結ぶか、相手のプロフィール内の「自分だけの関係性メモ」から非公開で登録できます。
           </div>
-          <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
             <div className="space-y-1.5">
               <label className="block text-[11px] font-bold text-slate-600">接続元 (From)</label>
               <select
@@ -1764,14 +1768,14 @@ export const MembershipQuickEditorModal: React.FC<MembershipQuickEditorModalProp
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+        className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[92dvh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
           <h3 className="text-sm font-extrabold text-slate-800 flex items-center gap-2">
             <Building2 size={16} className="text-indigo-600" />
             {existing ? 'グループ所属・ロールの編集' : 'グループへの所属を追加'}
@@ -1785,7 +1789,7 @@ export const MembershipQuickEditorModal: React.FC<MembershipQuickEditorModalProp
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="p-5 space-y-4">
+        <form onSubmit={handleSave} className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4">
           {errorMsg && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
               {errorMsg}

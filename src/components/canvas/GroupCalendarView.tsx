@@ -103,12 +103,12 @@ export const GroupCalendarView: React.FC<GroupCalendarViewProps> = ({
       className="flex-1 flex flex-col h-full bg-slate-50 overflow-hidden"
       data-testid="group-calendar-view"
     >
-      {/* 上部コントロールバー：表示グループ選択・月/週/リスト切替・グループ設定ショートカット */}
-      <div className="bg-white border-b border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-slate-700 mr-1">
+      {/* 上部コントロールバー：表示グループ選択・月/週/リスト切替・グループ設定ショートカット（スマホ横スクロール対応） */}
+      <div className="bg-white border-b border-slate-200 px-2.5 sm:px-3.5 py-2 space-y-1.5 sm:space-y-0 sm:flex sm:flex-wrap sm:items-center sm:justify-between gap-2 shrink-0">
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 min-w-0 overflow-x-auto pb-0.5 sm:pb-0">
+          <span className="inline-flex items-center gap-1 text-xs font-extrabold text-slate-700 mr-1 whitespace-nowrap shrink-0">
             <Calendar size={14} className="text-indigo-600" />
-            表示中のグループカレンダー（{activeCalendarEntries.length}/{groupsWithCalendar.length}）
+            表示中（{activeCalendarEntries.length}/{groupsWithCalendar.length}）
           </span>
 
           {groupsWithCalendar.map(({ group }) => {
@@ -122,7 +122,7 @@ export const GroupCalendarView: React.FC<GroupCalendarViewProps> = ({
                 type="button"
                 onClick={() => toggleGroupCalendar(group.id)}
                 title={`${formatGroupHierarchyName(group, currentBundle.groups)} のカレンダーを表示切替`}
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold border transition ${
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold border transition whitespace-nowrap shrink-0 ${
                   isChecked
                     ? 'text-white border-transparent shadow-2xs'
                     : 'bg-slate-50 text-slate-500 border-slate-300 hover:bg-slate-100'
@@ -138,7 +138,7 @@ export const GroupCalendarView: React.FC<GroupCalendarViewProps> = ({
                     style={{ backgroundColor: group.color }}
                   />
                 )}
-                <span className="max-w-[180px] truncate">{label}</span>
+                <span className="max-w-[160px] truncate">{label}</span>
               </button>
             );
           })}
@@ -147,16 +147,16 @@ export const GroupCalendarView: React.FC<GroupCalendarViewProps> = ({
             <button
               type="button"
               onClick={() => setHiddenGroupIds([])}
-              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50"
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 whitespace-nowrap shrink-0"
             >
               すべて表示
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-nowrap sm:flex-wrap overflow-x-auto pb-0.5 sm:pb-0">
           {/* 月 / 週 / 予定リスト 切替 */}
-          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200 shrink-0">
             {(
               [
                 { id: 'MONTH', label: '月' },
@@ -168,7 +168,7 @@ export const GroupCalendarView: React.FC<GroupCalendarViewProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => setCalendarMode(opt.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                className={`rounded-lg px-2.5 py-1 text-xs font-bold transition whitespace-nowrap ${
                   calendarMode === opt.id
                     ? 'bg-white text-indigo-700 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -184,7 +184,7 @@ export const GroupCalendarView: React.FC<GroupCalendarViewProps> = ({
               href={embedUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
               title="別タブでGoogleカレンダーを大きく開く"
             >
               <ExternalLink size={13} /> 別タブで開く
@@ -192,18 +192,23 @@ export const GroupCalendarView: React.FC<GroupCalendarViewProps> = ({
           )}
 
           {onOpenGroupEditor && editableGroups.length > 0 && (
-            <div className="relative">
+            <div className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => setShowManageMenu((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-indigo-700"
+                className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-indigo-700 whitespace-nowrap"
                 data-testid="calendar-manage-groups-btn"
               >
                 <Settings2 size={13} /> カレンダー設定
               </button>
 
               {showManageMenu && (
-                <div className="absolute right-0 top-full mt-1.5 z-40 w-72 max-h-80 overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl p-3 space-y-2">
+                <>
+                  <div
+                    className="fixed inset-0 z-40 sm:hidden bg-slate-900/20"
+                    onClick={() => setShowManageMenu(false)}
+                  />
+                  <div className="fixed inset-x-3 top-36 sm:absolute sm:inset-auto sm:right-0 sm:top-full sm:mt-1.5 z-50 sm:w-72 max-h-[65dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl p-3 space-y-2">
                   <div className="text-[11px] font-extrabold text-slate-700">
                     各グループの公開Googleカレンダー設定
                   </div>
@@ -251,25 +256,44 @@ export const GroupCalendarView: React.FC<GroupCalendarViewProps> = ({
                     })}
                   </div>
                 </div>
+                </>
               )}
             </div>
           )}
         </div>
       </div>
 
-      {/* メイン：Googleカレンダー埋め込みビュー or 未設定ガイド */}
-      <div className="flex-1 flex flex-col min-h-0 p-3 gap-2.5 overflow-hidden">
+      {/* メイン：Googleカレンダー埋め込みビュー or 未設定ガイド（スマホ縦画面でも縦横スクロールで見切れ防止） */}
+      <div className="flex-1 flex flex-col min-h-0 p-2 sm:p-3 gap-2 overflow-y-auto">
         {embedUrl ? (
           <>
-            <div className="flex-1 min-h-[420px] rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden relative">
-              <iframe
-                key={embedUrl}
-                src={embedUrl}
-                title="グループ公開Googleカレンダー"
-                className="w-full h-full border-0"
-                loading="lazy"
-                referrerPolicy="no-referrer-when-downgrade"
-              />
+            {calendarMode !== 'AGENDA' && (
+              <div className="sm:hidden flex items-center justify-between rounded-lg bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-[11px] font-bold text-indigo-800 shrink-0">
+                <span>横スクロールで見られます（スマホは「予定リスト」もおすすめ）</span>
+                <button
+                  type="button"
+                  onClick={() => setCalendarMode('AGENDA')}
+                  className="ml-2 rounded bg-indigo-600 px-2 py-0.5 text-[10px] text-white shrink-0"
+                >
+                  予定リスト
+                </button>
+              </div>
+            )}
+            <div className="flex-1 min-h-[460px] rounded-2xl border border-slate-200 bg-white shadow-xs overflow-x-auto overflow-y-hidden relative">
+              <div
+                className={`h-full min-h-[460px] ${
+                  calendarMode === 'AGENDA' ? 'w-full' : 'min-w-[640px] sm:min-w-0 w-full'
+                }`}
+              >
+                <iframe
+                  key={embedUrl}
+                  src={embedUrl}
+                  title="グループ公開Googleカレンダー"
+                  className="w-full h-full border-0"
+                  loading="lazy"
+                  referrerPolicy="no-referrer-when-downgrade"
+                />
+              </div>
             </div>
 
             {/* 下部：グループ別のGoogleカレンダー追加ショートカット＆補足 */}

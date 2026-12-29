@@ -67,7 +67,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   return (
     <div className="flex flex-col shrink-0 z-20">
       {/* メイン上部バー */}
-      <header className="min-h-13 bg-white border-b border-slate-200 px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2 overflow-x-auto">
+      <header className="min-h-12 bg-white border-b border-slate-200 px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-2 overflow-x-auto">
         {/* 左：アプリタイトル＆プロジェクト切替 */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
           <div className="flex items-center gap-2 shrink-0">
@@ -109,11 +109,12 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
             <button
               type="button"
               onClick={() => onOpenAdminSettings('project')}
-              className="hidden md:inline-flex items-center rounded-full bg-indigo-600 text-white px-3 py-1 text-[11px] font-extrabold hover:bg-indigo-700 transition whitespace-nowrap"
+              className="inline-flex items-center rounded-full bg-indigo-600 text-white px-2.5 sm:px-3 py-1 text-[11px] font-extrabold hover:bg-indigo-700 transition whitespace-nowrap shrink-0"
               title="クリックでプロジェクト管理設定を開く"
               data-testid="current-permission-badge"
             >
-              権限: 管理者
+              <span className="sm:hidden">管理</span>
+              <span className="hidden sm:inline">権限: 管理者</span>
             </button>
           )}
         </div>

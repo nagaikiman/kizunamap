@@ -237,11 +237,25 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     );
   }, [currentBundle]);
 
-  // 枠リサイズ中のリアルタイム押し出しオーバーライド（枠かぶらせ攻撃対策）
-  const [liveResizeOverrides, setLiveResizeOverrides] = useState<Record<
+  // ドラッグ・リサイズ中のインプレース押し出し用Ref（React stateで全ノード再構築しないことで点滅を完全防止）
+  const setNodesRef = useRef<React.Dispatch<React.SetStateAction<Node[]>> | null>(null);
+  const dragSnapshotRef = useRef<Map<
     string,
-    { x: number; y: number }
+    { x: number; y: number; width?: number; height?: number }
   > | null>(null);
+  const pushoutRafRef = useRef<number | null>(null);
+  const pendingPushoutRef = useRef<{
+    groupId: string;
+    box: { x: number; y: number; width: number; height: number };
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pushoutRafRef.current !== null) {
+        cancelAnimationFrame(pushoutRafRef.current);
+      }
+    };
+  }, []);
 
   // グループ枠のサイズ変更＆周囲ノードの自動押し出し計算（枠かぶらせ攻撃・未所属ユーザー重なり対策）
   const computeResizePushoutUpdates = useCallback(
@@ -428,20 +442,90 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     [activeDiagram, currentBundle]
   );
 
+  // ドラッグ・リサイズ中に「影響を受ける他ノードのみ」をインプレース更新（ドラッグ中ノードやmeasuredを壊さないため点滅ゼロ）
+  const scheduleInPlacePushout = useCallback(
+    (groupId: string, box: { x: number; y: number; width: number; height: number }) => {
+      pendingPushoutRef.current = { groupId, box };
+      if (pushoutRafRef.current !== null) return;
+      pushoutRafRef.current = requestAnimationFrame(() => {
+        pushoutRafRef.current = null;
+        const pending = pendingPushoutRef.current;
+        const applySetNodes = setNodesRef.current;
+        if (!pending || !applySetNodes) return;
+
+        const updates = computeResizePushoutUpdates(pending.groupId, pending.box);
+        const activeNodeId = `group:${pending.groupId}`;
+
+        applySetNodes((prev) => {
+          if (!dragSnapshotRef.current) {
+            const snap = new Map<string, { x: number; y: number; width?: number; height?: number }>();
+            for (const item of prev) {
+              snap.set(item.id, {
+                x: item.position.x,
+                y: item.position.y,
+                width: typeof item.style?.width === 'number' ? item.style.width : undefined,
+                height: typeof item.style?.height === 'number' ? item.style.height : undefined,
+              });
+            }
+            dragSnapshotRef.current = snap;
+          }
+          const snapshot = dragSnapshotRef.current;
+          let changed = false;
+
+          const nextNodes = prev.map((n) => {
+            // 操作中（ドラッグ・リサイズ中）のノード本体は ReactFlow 側に任せて絶対に上書きしない
+            if (n.id === activeNodeId) return n;
+
+            const base = snapshot.get(n.id);
+            const pushedPos = updates[n.id];
+            const pushedSize = updates[`size:${n.id}`];
+
+            const targetX = pushedPos ? pushedPos.x : base?.x ?? n.position.x;
+            const targetY = pushedPos ? pushedPos.y : base?.y ?? n.position.y;
+            const currentW = typeof n.style?.width === 'number' ? n.style.width : undefined;
+            const currentH = typeof n.style?.height === 'number' ? n.style.height : undefined;
+            const targetW = pushedSize ? pushedSize.x : base?.width ?? currentW;
+            const targetH = pushedSize ? pushedSize.y : base?.height ?? currentH;
+
+            const posChanged = targetX !== n.position.x || targetY !== n.position.y;
+            const sizeChanged = targetW !== currentW || targetH !== currentH;
+            if (!posChanged && !sizeChanged) return n;
+
+            changed = true;
+            return {
+              ...n,
+              ...(posChanged ? { position: { x: targetX, y: targetY } } : {}),
+              ...(sizeChanged
+                ? { style: { ...n.style, width: targetW, height: targetH } }
+                : {}),
+            };
+          });
+
+          return changed ? nextNodes : prev;
+        });
+      });
+    },
+    [computeResizePushoutUpdates]
+  );
+
   const handleResizingGroup = useCallback(
     (groupId: string, box: { x: number; y: number; width: number; height: number }) => {
       if (!activeDiagram || !permissions.isEditor) return;
-      const updates = computeResizePushoutUpdates(groupId, box);
-      setLiveResizeOverrides(updates);
+      scheduleInPlacePushout(groupId, box);
     },
-    [activeDiagram, computeResizePushoutUpdates, permissions.isEditor]
+    [activeDiagram, permissions.isEditor, scheduleInPlacePushout]
   );
 
   const handleResizeGroup = useCallback(
     (groupId: string, box: { x: number; y: number; width: number; height: number }) => {
       if (!activeDiagram || !permissions.isEditor) return;
+      if (pushoutRafRef.current !== null) {
+        cancelAnimationFrame(pushoutRafRef.current);
+        pushoutRafRef.current = null;
+      }
+      pendingPushoutRef.current = null;
+      dragSnapshotRef.current = null;
       const updates = computeResizePushoutUpdates(groupId, box);
-      setLiveResizeOverrides(null);
       if (Object.keys(updates).length > 0) {
         void updateMultipleNodePositions(activeDiagram.id, updates);
       }
@@ -546,9 +630,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     const interestSel = new Set(fc?.selectedInterestIds ?? []);
     const relTagSel = new Set(fc?.selectedRelationTagIds ?? []);
     const myPersonForNotes = bundle.people.find((p) => actor.uid && p.linkedUid === actor.uid) || null;
-    const effectivePositions = liveResizeOverrides
-      ? { ...activeDiagram.nodePositions, ...liveResizeOverrides }
-      : activeDiagram.nodePositions;
+    const effectivePositions = activeDiagram.nodePositions;
     const relPassesTag = (rel: { tagIds: string[] }): boolean =>
       relTagSel.size === 0 || rel.tagIds.some((t) => relTagSel.has(t));
     const personPassesAttr = (person: {
@@ -1538,7 +1620,6 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     permissions.isEditor,
     interactionMode,
     isExportingPng,
-    liveResizeOverrides,
     handleResizingGroup,
     handleResizeGroup,
     groupMemberCounts,
@@ -1555,9 +1636,22 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
 
   const [nodes, setNodes, onNodesChange] = useNodesState(computedNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(computedEdges);
+  setNodesRef.current = setNodes;
 
   useEffect(() => {
-    setNodes(computedNodes);
+    setNodes((prev) => {
+      const prevMap = new Map(prev.map((n) => [n.id, n]));
+      return computedNodes.map((n) => {
+        const existing = prevMap.get(n.id);
+        if (!existing) return n;
+        return {
+          ...n,
+          measured: existing.measured,
+          selected: existing.selected,
+          dragging: existing.dragging,
+        };
+      });
+    });
   }, [computedNodes, setNodes]);
 
   useEffect(() => {
@@ -1617,7 +1711,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
       if (!permissions.isEditor) return;
       if (!activeDiagram || !currentBundle) return;
 
-      // グループ枠のドラッグ移動時：他のグループや直下メンバーと重ならないようリアルタイム押し出し
+      // グループ枠のドラッグ移動時：他ノードのみインプレース押し出し（全ノード再構築せず点滅を完全防止）
       if (
         (activeDiagram.viewMode === 'mixed' || activeDiagram.viewMode === 'groups') &&
         node.id.startsWith('group:')
@@ -1625,13 +1719,12 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
         const gid = node.id.replace('group:', '');
         const w = (node.style?.width as number) || 260;
         const h = (node.style?.height as number) || 180;
-        const updates = computeResizePushoutUpdates(gid, {
+        scheduleInPlacePushout(gid, {
           x: node.position.x,
           y: node.position.y,
           width: w,
           height: h,
         });
-        setLiveResizeOverrides(updates);
         return;
       }
 
@@ -1668,11 +1761,11 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     },
     [
       activeDiagram,
-      computeResizePushoutUpdates,
       currentBundle,
       findTargetGroupAtAbsolutePoint,
       nodes,
       permissions.isEditor,
+      scheduleInPlacePushout,
     ]
   );
 
@@ -1681,6 +1774,12 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
     async (event: React.MouseEvent | MouseEvent | TouchEvent, node: Node) => {
       setDragHoverGroupId(null);
       setDragIsCopyMode(false);
+      if (pushoutRafRef.current !== null) {
+        cancelAnimationFrame(pushoutRafRef.current);
+        pushoutRafRef.current = null;
+      }
+      pendingPushoutRef.current = null;
+      dragSnapshotRef.current = null;
       if (!activeDiagram || !currentBundle || !permissions.isEditor) return;
 
       // グループ枠のドラッグ終了時：重なり押し出し結果をまとめて保存
@@ -1697,7 +1796,6 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
           width: w,
           height: h,
         });
-        setLiveResizeOverrides(null);
         await updateMultipleNodePositions(activeDiagram.id, updates);
         return;
       }
@@ -2442,17 +2540,17 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
         )}
       </div>
 
-      {/* 2. ツールバー（全表示モード共通・2行にすっきり収まる構成） */}
-      <div className="bg-white border-b border-slate-200 px-3 py-1.5 space-y-1.5">
+      {/* 2. ツールバー（全表示モード共通・スマホ縦画面は横スクロール1行ずつで縦幅を節約） */}
+      <div className="bg-white border-b border-slate-200 px-2 sm:px-3 py-1.5 space-y-1.5 shrink-0">
         {/* 1行目：図モード切替 ＋ グループ絞り込み・元に戻す・自動整列・PNG書き出し */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-1.5 sm:gap-2">
+          <div className="flex sm:inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200 overflow-x-auto max-w-full flex-nowrap">
             {(
               [
-                { id: 'mixed', label: '初期画面（所属中心）', icon: GitBranch },
-                { id: 'people', label: '人物図（人中心）', icon: Users },
-                { id: 'groups', label: 'グループ図（グループ中心）', icon: Network },
-                { id: 'calendar', label: 'グループカレンダー', icon: Calendar },
+                { id: 'mixed', label: '初期画面（所属中心）', shortLabel: '初期画面', icon: GitBranch },
+                { id: 'people', label: '人物図（人中心）', shortLabel: '人物図', icon: Users },
+                { id: 'groups', label: 'グループ図（グループ中心）', shortLabel: 'グループ図', icon: Network },
+                { id: 'calendar', label: 'グループカレンダー', shortLabel: 'カレンダー', icon: Calendar },
               ] as const
             ).map((m) => {
               const Icon = m.icon;
@@ -2466,7 +2564,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
                       viewMode: m.id as DiagramViewMode,
                     })
                   }
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-extrabold transition ${
+                  className={`inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
                     active
                       ? 'bg-indigo-600 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -2474,19 +2572,20 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
                   data-testid={`viewmode-${m.id}`}
                 >
                   <Icon size={13} />
-                  <span>{m.label}</span>
+                  <span className="sm:hidden">{m.shortLabel}</span>
+                  <span className="hidden sm:inline">{m.label}</span>
                 </button>
               );
             })}
           </div>
 
           {activeDiagram.viewMode !== 'calendar' && (
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <div className="relative">
+          <div className="flex items-center gap-1.5 flex-nowrap sm:flex-wrap overflow-x-auto sm:overflow-visible pb-0.5 sm:pb-0">
+            <div className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => setShowFilterPanel((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-bold transition ${
+                className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-bold transition whitespace-nowrap ${
                   activeFilterCount > 0
                     ? 'bg-indigo-600 text-white border-indigo-600'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -2498,7 +2597,12 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
               </button>
 
               {showFilterPanel && (
-                <div className="absolute right-0 top-full mt-1 z-40 w-[min(92vw,360px)] max-h-[70vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl p-3 space-y-3">
+                <>
+                  <div
+                    className="fixed inset-0 z-40 sm:hidden bg-slate-900/25"
+                    onClick={() => setShowFilterPanel(false)}
+                  />
+                  <div className="fixed inset-x-3 top-28 sm:absolute sm:inset-auto sm:right-0 sm:top-full sm:mt-1 z-50 sm:w-[360px] max-h-[70dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl p-3 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-extrabold text-slate-900">
                       絞り込み（複数選択可・カテゴリ内はいずれか／カテゴリ間は両方）
@@ -2564,17 +2668,18 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
                     </button>
                   </div>
                 </div>
+                </>
               )}
             </div>
 
             {permissions.isEditor && (
               <>
-                <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5">
+                <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 shrink-0">
                   <button
                     type="button"
                     disabled={!canUndo}
                     onClick={undoLastAction}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-35 whitespace-nowrap"
                   >
                     <Undo2 size={13} /> 元に戻す
                   </button>
@@ -2582,7 +2687,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
                     type="button"
                     disabled={!canRedo}
                     onClick={redoLastAction}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-35 whitespace-nowrap"
                   >
                     <Redo2 size={13} /> やり直す
                   </button>
@@ -2591,7 +2696,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
                 <button
                   type="button"
                   onClick={handleAutoLayout}
-                  className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100 transition"
+                  className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100 transition whitespace-nowrap shrink-0"
                 >
                   <Sparkles size={13} />
                   自動整列
@@ -2603,7 +2708,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
               type="button"
               disabled={isExportingPng}
               onClick={handleExportPng}
-              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-2.5 py-1 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-2.5 py-1 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Camera size={13} />
               {isExportingPng ? 'PNG出力中...' : 'PNG書き出し'}
@@ -2612,11 +2717,11 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
           )}
         </div>
 
-        {/* 2行目：カード表示・コンパクト表示 ＋ 移動・つなぐ ＋ 矢印表示（ON/OFF・デフォルトOFF） */}
+        {/* 2行目：カード表示・コンパクト表示 ＋ 移動・つなぐ ＋ 矢印表示（スマホ横スクロール対応） */}
         {activeDiagram.viewMode !== 'calendar' && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-2 overflow-x-auto pb-0.5 sm:pb-0">
           {/* カードスタイル切替（全モード共通配置） */}
-          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200 shrink-0">
             {(
               [
                 { id: 'card', label: 'カード表示', icon: LayoutList },
@@ -2634,7 +2739,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
                       nodeStyle: st.id as NodeDisplayStyle,
                     })
                   }
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                  className={`inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-xs font-bold transition whitespace-nowrap ${
                     active
                       ? 'bg-white text-indigo-700 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -2649,11 +2754,11 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
           </div>
 
           {/* 移動 / つなぐ（関係線作成）切替（キャンバス上からツールバー2行目へ統合） */}
-          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200 shrink-0">
             <button
               type="button"
               onClick={() => setInteractionMode('move')}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-extrabold transition ${
+              className={`inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-xs font-extrabold transition whitespace-nowrap ${
                 interactionMode === 'move'
                   ? 'bg-indigo-600 text-white shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -2665,7 +2770,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
               type="button"
               disabled={!canInteractOnCanvas}
               onClick={() => setInteractionMode('connect')}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-extrabold transition disabled:opacity-40 ${
+              className={`inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-xs font-extrabold transition disabled:opacity-40 whitespace-nowrap ${
                 interactionMode === 'connect'
                   ? 'bg-indigo-600 text-white shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -2679,7 +2784,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
           <button
             type="button"
             onClick={handleToggleArrows}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-extrabold transition ${
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
               isArrowsVisible
                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
                 : 'bg-slate-100 text-slate-600 border-slate-200 hover:text-slate-900'
@@ -2702,7 +2807,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
                   },
                 })
               }
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-extrabold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 py-1 text-xs font-extrabold transition whitespace-nowrap shrink-0 ${
                 activeDiagram.filterConfig?.showPersonGroupEdges
                   ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
                   : 'bg-slate-100 text-slate-600 border-slate-200 hover:text-slate-900'
@@ -2720,7 +2825,7 @@ export const CorrelationCanvas: React.FC<CorrelationCanvasProps> = ({
             <button
               type="button"
               onClick={() => onSelectEntityKey(null)}
-              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 text-white px-2.5 py-1 text-xs font-bold shadow-2xs hover:bg-slate-800"
+              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 text-white px-2.5 py-1 text-xs font-bold shadow-2xs hover:bg-slate-800 whitespace-nowrap shrink-0"
             >
               <X size={13} /> 選択解除
             </button>

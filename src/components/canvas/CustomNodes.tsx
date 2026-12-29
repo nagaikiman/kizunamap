@@ -96,7 +96,7 @@ export interface ScopedPersonNodeData extends Record<string, unknown> {
   onOpenPerson: (personId: string) => void;
 }
 
-export const ScopedPersonFlowNode: React.FC<NodeProps> = ({ data }) => {
+export const ScopedPersonFlowNode: React.FC<NodeProps> = React.memo(({ data }) => {
   const d = data as unknown as ScopedPersonNodeData;
   const { person, resolved, rolesHere, nodeStyle, showHandles, isHighlighted, isDimmed } = d;
 
@@ -113,7 +113,7 @@ export const ScopedPersonFlowNode: React.FC<NodeProps> = ({ data }) => {
         onClick={handleClick}
         onContextMenu={(e) => e.preventDefault()}
         title="クリックでフォーカス / ダブルクリックで詳細プロフィールを開く"
-        className={`group relative flex flex-col items-center cursor-pointer select-none transition-all ${opacityClass}`}
+        className={`group relative flex flex-col items-center cursor-pointer select-none transition-opacity ${opacityClass}`}
         data-testid={`person-node-${person.id}`}
       >
         <FourSideHandles visible={Boolean(showHandles)} />
@@ -154,7 +154,7 @@ export const ScopedPersonFlowNode: React.FC<NodeProps> = ({ data }) => {
       onClick={handleClick}
       onContextMenu={(e) => e.preventDefault()}
       title="クリックでフォーカス / ダブルクリックで詳細プロフィールを開く"
-      className={`relative w-[184px] rounded-xl bg-white border-2 px-3 py-2 shadow-xs cursor-pointer select-none transition-all ${
+      className={`relative w-[184px] rounded-xl bg-white border-2 px-3 py-2 shadow-xs cursor-pointer select-none transition-colors ${
         isHighlighted
           ? 'ring-3 ring-indigo-600 border-indigo-600 shadow-md'
           : 'hover:border-slate-400'
@@ -254,7 +254,7 @@ export const ScopedPersonFlowNode: React.FC<NodeProps> = ({ data }) => {
       )}
     </div>
   );
-};
+});
 
 // ============================================================================
 // 2. 人物図（人中心 / peopleモード）専用：
@@ -279,7 +279,7 @@ export interface PersonNodeData extends Record<string, unknown> {
   onOpenPerson: (personId: string) => void;
 }
 
-export const PersonFlowNode: React.FC<NodeProps> = ({ data }) => {
+export const PersonFlowNode: React.FC<NodeProps> = React.memo(({ data }) => {
   const d = data as unknown as PersonNodeData;
   const { person, resolved, globalRoles, groupMemberships, nodeStyle, showHandles, isHighlighted, isDimmed } = d;
 
@@ -295,7 +295,7 @@ export const PersonFlowNode: React.FC<NodeProps> = ({ data }) => {
       <div
         onClick={handleClick}
         title="クリックでフォーカス / ダブルクリックで詳細プロフィールを開く"
-        className={`relative rounded-xl bg-white border-2 px-3 py-2 shadow-xs transition-all cursor-pointer select-none flex items-center gap-2.5 ${
+        className={`relative rounded-xl bg-white border-2 px-3 py-2 shadow-xs transition-colors cursor-pointer select-none flex items-center gap-2.5 ${
           isHighlighted ? 'ring-3 ring-indigo-500 shadow-lg' : 'hover:shadow-md'
         } ${opacityClass}`}
         style={{
@@ -344,7 +344,7 @@ export const PersonFlowNode: React.FC<NodeProps> = ({ data }) => {
     <div
       onClick={handleClick}
       title="クリックでフォーカス / ダブルクリックで詳細プロフィールを開く"
-      className={`relative rounded-2xl bg-white border-2 shadow-sm transition-all cursor-pointer select-none ${
+      className={`relative rounded-2xl bg-white border-2 shadow-sm transition-colors cursor-pointer select-none ${
         isHighlighted ? 'ring-3 ring-indigo-500 shadow-xl' : 'hover:shadow-md'
       } ${opacityClass}`}
       style={{
@@ -453,7 +453,7 @@ export const PersonFlowNode: React.FC<NodeProps> = ({ data }) => {
       </div>
     </div>
   );
-};
+});
 
 // ============================================================================
 // 3. 大グループ・小グループの入れ子コンテナ枠ノード
@@ -497,7 +497,7 @@ export interface GroupContainerNodeData extends Record<string, unknown> {
   onToggleCollapse: (groupId: string) => void;
 }
 
-export const GroupFlowNode: React.FC<NodeProps> = ({ data }) => {
+export const GroupFlowNode: React.FC<NodeProps> = React.memo(({ data }) => {
   const d = data as unknown as GroupContainerNodeData;
   const {
     group,
@@ -712,4 +712,4 @@ export const GroupFlowNode: React.FC<NodeProps> = ({ data }) => {
       )}
     </div>
   );
-};
+});

@@ -290,14 +290,15 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
     : pendingIconData?.dataUrl ?? resolved.iconDataUrl;
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[92vh] flex flex-col">
-        {/* ヘッダー */}
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[92dvh] flex flex-col">
+        {/* ヘッダー（スマホ縦画面でもボタンが見切れないよう2段折り返し対応） */}
         <div
-          className="px-6 py-4 flex items-center justify-between border-b border-slate-100"
+          className="px-4 sm:px-6 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-b border-slate-100 shrink-0"
           style={{ background: `linear-gradient(135deg, ${person.color}14, #ffffff)` }}
         >
-          <div className="flex items-center gap-3.5 min-w-0">
+          <div className="flex items-start justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-3 min-w-0">
             <AvatarBadge
               name={resolved.effectiveDisplayName}
               color={person.color}
@@ -348,15 +349,23 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
                 )}
               </div>
             </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="sm:hidden rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+            >
+              <X size={20} />
+            </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
             {/* 本人にだけ「プロフィール編集」ボタンを表示（管理者や編集者でも他人には表示しない） */}
             {resolved.canEditSelfProfile && !isEditingSelf && (
               <button
                 type="button"
                 onClick={handleStartEditSelf}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition"
                 data-testid="edit-self-profile-btn"
               >
                 <Pencil size={14} />
@@ -373,7 +382,7 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
                     onClose();
                     onEditPersonProjectFields(person.id);
                   }}
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 sm:py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   data-testid="open-person-editor-from-profile-btn"
                 >
                   {permissions.isEditor ? 'プロジェクト設定・所属編集' : '所属・ロール・カード編集'}
@@ -383,7 +392,7 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              className="hidden sm:inline-flex rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
               <X size={20} />
             </button>
@@ -391,7 +400,7 @@ export const PersonProfileModal: React.FC<PersonProfileModalProps> = ({
         </div>
 
         {/* 本文エリア */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1">
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1">
           {saveSuccessMsg && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
               <CheckCircle2 size={16} />

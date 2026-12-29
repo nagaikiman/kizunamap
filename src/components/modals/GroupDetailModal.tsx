@@ -212,14 +212,15 @@ export const GroupDetailModal: React.FC<GroupDetailModalProps> = ({
     });
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[90vh] flex flex-col">
-        {/* ヘッダー */}
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[92dvh] flex flex-col">
+        {/* ヘッダー（スマホ縦画面でもボタンが見切れないよう折り返し対応） */}
         <div
-          className="px-6 py-4 flex items-center justify-between border-b border-slate-100"
+          className="px-4 sm:px-6 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-b border-slate-100 shrink-0"
           style={{ background: `linear-gradient(135deg, ${group.color}16, #ffffff)` }}
         >
-          <div className="flex items-center gap-3.5 min-w-0">
+          <div className="flex items-start justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-3 min-w-0">
             <AvatarBadge
               name={group.name}
               color={group.color}
@@ -253,14 +254,22 @@ export const GroupDetailModal: React.FC<GroupDetailModalProps> = ({
                 </div>
               )}
             </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="sm:hidden rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+            >
+              <X size={20} />
+            </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
             {group.kind === 'large' && activeDiagram && (
               <button
                 type="button"
                 onClick={() => toggleGroupCollapse(activeDiagram.id, group.id)}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                 {isCollapsed ? '配下小グループを展開' : '配下小グループを折りたたむ'}
@@ -282,7 +291,7 @@ export const GroupDetailModal: React.FC<GroupDetailModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              className="hidden sm:inline-flex rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
               <X size={20} />
             </button>
@@ -290,7 +299,7 @@ export const GroupDetailModal: React.FC<GroupDetailModalProps> = ({
         </div>
 
         {/* コンテンツ */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1">
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1">
           {group.description && (
             <p className="text-xs text-slate-600 bg-slate-50 p-3.5 rounded-xl border border-slate-200 whitespace-pre-wrap">
               {group.description}
@@ -400,7 +409,7 @@ export const GroupDetailModal: React.FC<GroupDetailModalProps> = ({
           )}
 
           {/* 人数サマリ（重複除外カウント明示） */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="rounded-xl border border-slate-200 bg-white p-3.5 flex items-center justify-between">
               <div>
                 <span className="text-[11px] font-bold text-slate-500 block">

@@ -167,9 +167,9 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
   };
 
   return (
-    <div className="flex h-full shrink-0 border-r border-slate-200 bg-white select-none">
+    <div className="flex h-full w-full md:w-auto shrink-0 border-r border-slate-200 bg-white select-none overflow-hidden">
       {/* 1. 左端ダークネイビー・アイコンレール（参考画像のデザインを踏襲） */}
-      <aside className="w-14 bg-[#0f172a] text-slate-300 flex flex-col items-center py-3 justify-between shrink-0">
+      <aside className="w-12 sm:w-14 bg-[#0f172a] text-slate-300 flex flex-col items-center py-3 justify-between shrink-0">
         <div className="flex flex-col items-center gap-3 w-full">
           {/* アプリシンボル */}
           <div
@@ -225,8 +225,8 @@ export const LeftManagementPanel: React.FC<LeftManagementPanelProps> = ({
         </div>
       </aside>
 
-      {/* 2. 左管理パネル本体 */}
-      <div className="w-[350px] md:w-[375px] flex flex-col h-full bg-slate-50/70">
+      {/* 2. 左管理パネル本体（スマホ縦画面では画面幅いっぱいに収めて右見切れを防止） */}
+      <div className="flex-1 min-w-0 md:flex-none md:w-[375px] flex flex-col h-full bg-slate-50/70">
         {/* 上部サブタブバー（[すべて] [人物・ロール] [グループ・所属] [関係性] [タグ（編集者以上のみ）]） */}
         <div className="bg-white border-b border-slate-200 px-3 pt-2.5 pb-2 space-y-2.5">
           <div className="flex items-center gap-1 overflow-x-auto pb-0.5">

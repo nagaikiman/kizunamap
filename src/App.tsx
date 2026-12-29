@@ -78,7 +78,7 @@ const KizunaMapWorkspace: React.FC = () => {
   );
   if (isFirebaseConfigured && !openedWithProjectLink && !isAnyProjectAdmin) {
     return (
-      <div className="flex flex-col h-screen bg-slate-100">
+      <div className="flex flex-col h-[100dvh] bg-slate-100">
         <TopHeaderBar
           onOpenAdminSettings={(t) => setAdminModalTab(t || 'project')}
           onOpenSelfProfileModal={(pid) => setProfileModalTarget({ personId: pid })}
@@ -125,7 +125,7 @@ const KizunaMapWorkspace: React.FC = () => {
   // 非公開プロジェクトに未ログインまたは未許可アカウントでアクセスした場合は直接アクセスも拒否
   if (!permissions.canRead) {
     return (
-      <div className="flex flex-col h-screen bg-slate-100">
+      <div className="flex flex-col h-[100dvh] bg-slate-100">
         <TopHeaderBar
           onOpenAdminSettings={(t) => setAdminModalTab(t || 'project')}
           onOpenSelfProfileModal={(pid) => setProfileModalTarget({ personId: pid })}
@@ -174,7 +174,7 @@ const KizunaMapWorkspace: React.FC = () => {
   }
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-50">
+    <div className="flex flex-col h-[100dvh] w-screen overflow-hidden bg-slate-50">
       <TopHeaderBar
         onOpenAdminSettings={(t) => setAdminModalTab(t || 'project')}
         onOpenSelfProfileModal={(pid) => setProfileModalTarget({ personId: pid })}
